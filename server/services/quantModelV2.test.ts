@@ -102,6 +102,65 @@ describe('Quant Model V2 (Промт 4/4)', () => {
       expect(res.keyUsed).toBeUndefined();
       expect(res.features).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     });
+
+    it('зеркалирует направленные признаки между side=LONG и side=SHORT для симметричных рынков', () => {
+      const shortRes = computeQuantFeaturesV2({
+        symbol: 'BTC/USDT:USDT',
+        price: 105,
+        volume: 5000,
+        side: 'SHORT',
+        trueOhlcv: {
+          BTCUSDT: {
+            is48hBreakout: 1,
+            rsi1h: 72,
+            macdHistogram: 1.05,
+            ema50: 100,
+            ema200: 95,
+            volumeSpike: 2.1,
+            wicks: { topPct: 0.48, bottomPct: 0.05 },
+            isLiquiditySweep: true,
+            vwap: 101,
+            psarStatus: 'BEARISH'
+          }
+        },
+        orderBookImbalance: { BTCUSDT: { imbalance: 40 } }
+      });
+
+      const longRes = computeQuantFeaturesV2({
+        symbol: 'BTC/USDT:USDT',
+        price: 95,
+        volume: 5000,
+        side: 'LONG',
+        trueOhlcv: {
+          BTCUSDT: {
+            is48hBreakoutLow: 1,
+            rsi1h: 28,
+            macdHistogram: -0.95,
+            ema50: 100,
+            ema200: 105,
+            volumeSpike: 2.1,
+            wicks: { topPct: 0.05, bottomPct: 0.48 },
+            isLiquiditySweepLow: true,
+            vwap: 99,
+            psarStatus: 'BULLISH'
+          }
+        },
+        orderBookImbalance: { BTCUSDT: { imbalance: -40 } }
+      });
+
+      expect(shortRes.features[0]).toBe(1);
+      expect(longRes.features[0]).toBe(1);
+      expect(shortRes.features[1]).toBe(22);
+      expect(longRes.features[1]).toBe(22);
+      expect(shortRes.features[6]).toBeCloseTo(0.4, 4);
+      expect(longRes.features[6]).toBeCloseTo(0.4, 4);
+      expect(shortRes.features[7]).toBe(0.48);
+      expect(longRes.features[7]).toBe(0.48);
+      expect(shortRes.features[8]).toBe(1);
+      expect(longRes.features[8]).toBe(1);
+      expect(shortRes.features[10]).toBe(1);
+      expect(longRes.features[10]).toBe(1);
+    });
   });
 
   describe('Блок C: trainQuantModelV2 и метрики', () => {

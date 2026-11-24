@@ -167,10 +167,21 @@ export function inferStructuredFilterFromRule(rule: any): {
     return { filterIndicator: 'ob_imbalance', filterCondition: 'gt', filterValue: 15, filterAction: action };
   }
 
-  // 5. Default heuristic for trade auto-learning
+  // 5. Default heuristic for trade auto-learning (side-aware)
   if (text.includes('[авто-обучение') || text.includes('[авто-разбор')) {
+    const isLongRule = text.includes('long') || text.includes('лонг') || rule.agent === 'LONG_SCANNER' || rule.agent === 'LONG_MANAGER';
+    const isShortRule = text.includes('short') || text.includes('шорт') || rule.agent === 'SCANNER' || rule.agent === 'MANAGER';
     if (isLoss) {
-      return { filterIndicator: 'change24h', filterCondition: 'gt', filterValue: 3.0, filterAction: 'penalty' };
+      if (text.includes('волатильн') || text.includes('сквиз') || text.includes('тень') || text.includes('фитиль')) {
+        return { filterIndicator: 'volatility', filterCondition: 'gt', filterValue: 4.0, filterAction: 'penalty' };
+      }
+      if (isLongRule && !isShortRule) {
+        return { filterIndicator: 'change24h', filterCondition: 'lt', filterValue: -3.0, filterAction: 'penalty' };
+      }
+      if (isShortRule && !isLongRule) {
+        return { filterIndicator: 'change24h', filterCondition: 'gt', filterValue: 3.0, filterAction: 'penalty' };
+      }
+      return { filterIndicator: 'volatility', filterCondition: 'gt', filterValue: 4.0, filterAction: 'penalty' };
     } else {
       return { filterIndicator: 'volume', filterCondition: 'gt', filterValue: 1.2, filterAction: 'bonus' };
     }
@@ -379,7 +390,7 @@ export function evaluateKnowledgeBaseForSignal(
     change24h?: number;
   },
   aiKnowledgeBase: any[],
-  opts?: { dedupeCap?: boolean }
+  opts?: { dedupeCap?: boolean; side?: 'LONG' | 'SHORT' }
 ): KnowledgeBaseEvaluationResult {
   if (!Array.isArray(aiKnowledgeBase) || aiKnowledgeBase.length === 0) {
     return {
@@ -394,6 +405,7 @@ export function evaluateKnowledgeBaseForSignal(
   }
 
   const cleanSym = symbol ? symbol.toLowerCase().replace(/[\/:]/g, '') : '';
+  const targetSide = opts?.side;
   let penaltyScore = 0;
   let bonusScore = 0;
   let isBlocked = false;
@@ -410,6 +422,25 @@ export function evaluateKnowledgeBaseForSignal(
     if (!rule) continue;
 
     if (rule.isArchived) continue;
+
+    // Filter by trade direction when targetSide is specified:
+    // prevent LONG-specific loss penalties from blocking SHORT entries and vice versa
+    if (targetSide) {
+      const explicitRuleSide = typeof rule.side === 'string' ? rule.side.toUpperCase() : '';
+      if ((explicitRuleSide === 'LONG' || explicitRuleSide === 'SHORT') && explicitRuleSide !== targetSide) {
+        continue;
+      }
+      const ruleTextRaw = String(rule.text || '');
+      const mentionsShort = /(?:^|[^а-яa-z0-9])(short|шорт[а-я]*)(?:[^а-яa-z0-9]|$)/i.test(ruleTextRaw);
+      const mentionsLong = /(?:^|[^а-яa-z0-9])(long|лонг[а-я]*)(?:[^а-яa-z0-9]|$)/i.test(ruleTextRaw);
+      if (targetSide === 'LONG' && mentionsShort && !mentionsLong) {
+        continue;
+      }
+      if (targetSide === 'SHORT' && mentionsLong && !mentionsShort) {
+        continue;
+      }
+    }
+
     const isWarningRule = rule.filterAction === 'penalty' || rule.filterAction === 'block' || (rule.impact !== undefined && rule.impact < 0);
 
     let isAssetSpecific = false;

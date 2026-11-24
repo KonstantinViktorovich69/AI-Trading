@@ -3,16 +3,10 @@ import { RSI, MACD, BollingerBands, ATR, VWAP, PSAR, ADX } from 'technicalindica
 import { ensureExchangeMarket } from './marketDataHubService.ts';
 import { isTraditionalEquitySymbol } from './marketSignalScanner.ts';
 import { normalizeSymbol } from '../quant.ts';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 let isUpdatingTrueOhlcv = false;
 let isUpdatingBtcFreshnessFast = false;
-
-function formatPricePrecision(price: number): number {
-  if (!isFinite(price) || price <= 0) return price;
-  if (price < 0.0001) return Number(price.toPrecision(6));
-  if (price < 1) return Number(price.toFixed(6));
-  return Number(price.toFixed(5));
-}
 
 export function computeVolumeSpikeRatio(ohlcv15m: any[][]): number {
   if (!Array.isArray(ohlcv15m) || ohlcv15m.length < 6) return 1.0;
@@ -27,6 +21,104 @@ export function computeVolumeSpikeRatio(ohlcv15m: any[][]): number {
   const avgVol = nonZeroPrev.reduce((a, b) => a + b, 0) / nonZeroPrev.length;
   if (avgVol <= 0) return 1.0;
   return Number(Math.max(0.1, Math.min(20, lastClosedVol / avgVol)).toFixed(2));
+}
+
+export interface StructuralPivotsResult {
+  pivotHigh1h?: number;
+  pivotLow1h?: number;
+  pivotHigh5m?: number;
+  pivotLow5m?: number;
+}
+
+/**
+ * Extracts nearest confirmed 3-bar structural pivots around current price:
+ * - For 1h TP targeting: nearest confirmed pivot strictly outside >=1.5% distance (or closest/outermost valid pivot)
+ * - For 5m SL invalidation: combines most recent closed 3-bar pivot with recent 4-bar sweep extreme so SL sits beyond sweeps without anchoring to stale outliers
+ */
+export function extractNearestStructuralPivots(params: {
+  highs1h?: number[];
+  lows1h?: number[];
+  highs5m?: number[];
+  lows5m?: number[];
+  price: number;
+}): StructuralPivotsResult {
+  const { highs1h, lows1h, highs5m, lows5m, price } = params;
+  const result: StructuralPivotsResult = {};
+  if (!Number.isFinite(price) || price <= 0) return result;
+
+  if (Array.isArray(highs1h) && highs1h.length >= 4) {
+    const start1h = Math.max(1, highs1h.length - 24);
+    const pivotHighs: number[] = [];
+    for (let i = highs1h.length - 3; i >= start1h; i--) {
+      const h = highs1h[i];
+      if (Number.isFinite(h) && h >= highs1h[i - 1] && h >= highs1h[i + 1] && h > price) {
+        pivotHighs.push(h);
+      }
+    }
+    if (pivotHighs.length > 0) {
+      const meaningful = pivotHighs.filter((h) => h >= price * 1.015);
+      const pool = meaningful.length > 0 ? meaningful : pivotHighs;
+      result.pivotHigh1h = Math.min(...pool);
+    }
+  }
+
+  if (Array.isArray(lows1h) && lows1h.length >= 4) {
+    const start1h = Math.max(1, lows1h.length - 24);
+    const pivotLows: number[] = [];
+    for (let i = lows1h.length - 3; i >= start1h; i--) {
+      const l = lows1h[i];
+      if (Number.isFinite(l) && l <= lows1h[i - 1] && l <= lows1h[i + 1] && l < price) {
+        pivotLows.push(l);
+      }
+    }
+    if (pivotLows.length > 0) {
+      const meaningful = pivotLows.filter((l) => l <= price * 0.985);
+      const pool = meaningful.length > 0 ? meaningful : pivotLows;
+      result.pivotLow1h = Math.max(...pool);
+    }
+  }
+
+  if (Array.isArray(highs5m) && highs5m.length >= 4) {
+    const start5m = Math.max(1, highs5m.length - 14);
+    let recentPivotHigh: number | undefined;
+    for (let i = highs5m.length - 3; i >= start5m; i--) {
+      const h = highs5m[i];
+      if (Number.isFinite(h) && h >= highs5m[i - 1] && h >= highs5m[i + 1] && h > price) {
+        recentPivotHigh = h;
+        break;
+      }
+    }
+    const recentSweepHigh = Math.max(...highs5m.slice(-4));
+    if (recentPivotHigh !== undefined && Number.isFinite(recentSweepHigh) && recentSweepHigh > price) {
+      result.pivotHigh5m = Math.max(recentPivotHigh, recentSweepHigh);
+    } else if (recentPivotHigh !== undefined) {
+      result.pivotHigh5m = recentPivotHigh;
+    } else if (Number.isFinite(recentSweepHigh) && recentSweepHigh > price) {
+      result.pivotHigh5m = recentSweepHigh;
+    }
+  }
+
+  if (Array.isArray(lows5m) && lows5m.length >= 4) {
+    const start5m = Math.max(1, lows5m.length - 14);
+    let recentPivotLow: number | undefined;
+    for (let i = lows5m.length - 3; i >= start5m; i--) {
+      const l = lows5m[i];
+      if (Number.isFinite(l) && l <= lows5m[i - 1] && l <= lows5m[i + 1] && l < price) {
+        recentPivotLow = l;
+        break;
+      }
+    }
+    const recentSweepLow = Math.min(...lows5m.slice(-4));
+    if (recentPivotLow !== undefined && Number.isFinite(recentSweepLow) && recentSweepLow < price) {
+      result.pivotLow5m = Math.min(recentPivotLow, recentSweepLow);
+    } else if (recentPivotLow !== undefined) {
+      result.pivotLow5m = recentPivotLow;
+    } else if (Number.isFinite(recentSweepLow) && recentSweepLow < price) {
+      result.pivotLow5m = recentSweepLow;
+    }
+  }
+
+  return result;
 }
 
 export interface MarketDataCollectorContext {
@@ -78,16 +170,16 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
     const symbolsSet = new Set<string>();
     const symbolToEx: Record<string, string> = {};
       
+    const globalSettings = ctx.getGlobalSettings ? ctx.getGlobalSettings() : {};
+    const maxScannerCoins = Math.max(45, Math.min(250, Number(globalSettings?.scannerMaxCoins || 120)));
+    const activePositionSymbolsOuter = new Set(virtualTrades.filter((t: any) => t.status === 'OPEN').map((t: any) => normalizeSymbol(t.symbol)));
+
     for (const exName in GLOBAL_CCXT_TICKERS) {
       if (exName !== 'weex') continue; // Only WEEX
       const tickers = GLOBAL_CCXT_TICKERS[exName];
       if (!tickers) continue;
-      
-      // Dynamic scanning candidates targeting only hot volatile gems, indices, or active positions
-      const limit = 45; 
-      const volThreshold = 10000; 
-      
-      const activePositionSymbols = new Set(virtualTrades.filter((t: any) => t.status === 'OPEN').map((t: any) => normalizeSymbol(t.symbol)));
+
+      const volThreshold = 10000;
       const dedupByCleanSym = new Map<string, { symbol: string; ticker: any }>();
 
       Object.entries(tickers)
@@ -97,10 +189,10 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
            if (!cleanSym || isTraditionalEquitySymbol(cleanSym)) return false;
 
            const qVol = t.quoteVolume ?? t.volume ?? 0;
-           if (qVol < volThreshold && cleanSym !== 'BTCUSDT' && cleanSym !== 'ETHUSDT' && !activePositionSymbols.has(cleanSym)) return false;
+           if (qVol < volThreshold && cleanSym !== 'BTCUSDT' && cleanSym !== 'ETHUSDT' && !activePositionSymbolsOuter.has(cleanSym)) return false;
 
            // Always include BTC, ETH and open positions
-           if (cleanSym === 'BTCUSDT' || cleanSym === 'ETHUSDT' || activePositionSymbols.has(cleanSym)) return true;
+           if (cleanSym === 'BTCUSDT' || cleanSym === 'ETHUSDT' || activePositionSymbolsOuter.has(cleanSym)) return true;
 
            // Include candidate gems: change/volatility > 3.0%
            const percent = Math.abs(t.percentage || 0);
@@ -121,12 +213,12 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
         .sort((a, b) => {
           const aClean = normalizeSymbol(a.symbol);
           const bClean = normalizeSymbol(b.symbol);
-          const aPriority = (aClean === 'BTCUSDT' || aClean === 'ETHUSDT' || activePositionSymbols.has(aClean)) ? 1 : 0;
-          const bPriority = (bClean === 'BTCUSDT' || bClean === 'ETHUSDT' || activePositionSymbols.has(bClean)) ? 1 : 0;
+          const aPriority = (aClean === 'BTCUSDT' || aClean === 'ETHUSDT' || activePositionSymbolsOuter.has(aClean)) ? 1 : 0;
+          const bPriority = (bClean === 'BTCUSDT' || bClean === 'ETHUSDT' || activePositionSymbolsOuter.has(bClean)) ? 1 : 0;
           if (aPriority !== bPriority) return bPriority - aPriority;
           return ((b.ticker?.quoteVolume ?? b.ticker?.volume ?? 0) - (a.ticker?.quoteVolume ?? a.ticker?.volume ?? 0));
         })
-        .slice(0, limit)
+        .slice(0, maxScannerCoins)
         .forEach(({ symbol }) => {
            symbolsSet.add(symbol);
            if (!symbolToEx[symbol]) symbolToEx[symbol] = exName;
@@ -135,13 +227,25 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
 
     const symbolsToUpdate = Array.from(symbolsSet);
     const cleanSymbolsSet = new Set(symbolsToUpdate.map(s => normalizeSymbol(s)));
-    
-    // Cleanup old records to prevent memory leak (preserve BTCUSDT)
-    for (const key of Object.keys(GLOBAL_TRUE_OHLCV)) {
-      if (key !== 'BTCUSDT' && !cleanSymbolsSet.has(key)) delete GLOBAL_TRUE_OHLCV[key];
-    }
+    const nowEvict = Date.now();
+    const TRUE_OHLCV_TTL_MS = 20 * 60 * 1000;
+    const RAW_OHLCV_TTL_MS = 30 * 60 * 1000;
 
-    const activePositionSymbolsOuter = new Set(virtualTrades.filter((t: any) => t.status === 'OPEN').map((t: any) => normalizeSymbol(t.symbol)));
+    // TTL eviction instead of dropping non-top symbols immediately (always preserve BTC/ETH & open trades)
+    for (const key of Object.keys(GLOBAL_TRUE_OHLCV)) {
+      if (key === 'BTCUSDT' || key === 'ETHUSDT' || activePositionSymbolsOuter.has(key) || cleanSymbolsSet.has(key)) continue;
+      const updatedAt = Number(GLOBAL_TRUE_OHLCV[key]?.updatedAt || 0);
+      if (!updatedAt || (nowEvict - updatedAt) > TRUE_OHLCV_TTL_MS) {
+        delete GLOBAL_TRUE_OHLCV[key];
+      }
+    }
+    for (const key of Object.keys(GLOBAL_RAW_OHLCV)) {
+      if (key === 'BTCUSDT' || key === 'ETHUSDT' || activePositionSymbolsOuter.has(key) || cleanSymbolsSet.has(key)) continue;
+      const rawUpdatedAt = Number(GLOBAL_RAW_OHLCV[key]?._updatedAt || 0);
+      if (!rawUpdatedAt || (nowEvict - rawUpdatedAt) > RAW_OHLCV_TTL_MS) {
+        delete GLOBAL_RAW_OHLCV[key];
+      }
+    }
 
     // Safe throttled fetch wrapper with exponential backoff on errors/rate limits
     const fetchOHLCVSafe = async (exchange: any, fSymbol: string, timeframe: string, limit: number, isPriority = false, maxRetries = 3): Promise<any[]> => {
@@ -150,8 +254,8 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
       let attempt = 0;
       while (attempt < maxRetries) {
         try {
-          // Subtle sub-second delay per call inside individual coin routines to restrict raw frequency peaks
-          const delay = isPriority ? 40 : (exchange.id === 'weex' ? 80 : 60);
+          // Tuned pacing per call; preserves rate-limit headroom while accelerating multi-coin collection
+          const delay = isPriority ? 25 : (exchange.id === 'weex' ? 45 : 35);
           await new Promise(resolve => setTimeout(resolve, delay));
           return await exchange.fetchOHLCV(fSymbol, timeframe, undefined, limit);
         } catch (e: any) {
@@ -180,18 +284,30 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
       return [];
     };
 
-    // Safe throttled concurrent batch routing designed for public rate endpoints limits
-    const batchSize = 3;
-    for (let i = 0; i < symbolsToUpdate.length; i += batchSize) {
-      const batch = symbolsToUpdate.slice(i, i + batchSize);
-      await Promise.all(batch.map(async (symbol) => {
+    const HTF_TTL_5M_MS = 2 * 60 * 1000;
+    const HTF_TTL_1H_MS = 5 * 60 * 1000;
+    const HTF_TTL_4H_MS = 10 * 60 * 1000;
+    const HTF_TTL_1D_MS = 15 * 60 * 1000;
+    const cycleStartTs = Date.now();
+    const CYCLE_BUDGET_MS = 95 * 1000;
+
+    // Bounded concurrency worker pool (keeps up to 5 symbols in flight continuously within cycle budget)
+    const workerCount = 5;
+    let nextIdx = 0;
+    const runSymbolWorker = async () => {
+      while (nextIdx < symbolsToUpdate.length) {
+        const idx = nextIdx++;
+        const symbol = symbolsToUpdate[idx];
         const ex = symbolToEx[symbol];
         try {
           const currentEx = ctx.getCcxtExchange(ex);
-          if (!currentEx) return;
+          if (!currentEx) continue;
 
           const cleanCheck = normalizeSymbol(symbol);
           const isPriorityCoin = cleanCheck === 'BTCUSDT' || cleanCheck === 'ETHUSDT' || activePositionSymbolsOuter.has(cleanCheck);
+          if (!isPriorityCoin && (Date.now() - cycleStartTs) > CYCLE_BUDGET_MS) {
+            break;
+          }
 
           let realFetchSymbol = symbol;
           if (ex === 'weex') {
@@ -207,28 +323,41 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
             }
           }
 
-          // Fetch 15m first, it's more important for signals
+          // Fetch 15m first, it's primary for signals
           const ohlcv15m = await fetchOHLCVSafe(currentEx, realFetchSymbol, '15m', 100, isPriorityCoin);
-          if (ohlcv15m.length < 26) return;
-          
-          // Fetch 1m and secondary HTF/LTF timeframes in parallel once 15m is healthy
+          if (ohlcv15m.length < 26) continue;
+
+          const cleanSym = symbol.split(':')[0].replace(/[\/:]/g, '').toUpperCase();
+          const prevRaw = GLOBAL_RAW_OHLCV[cleanSym] || {};
+          const nowTs = Date.now();
+
+          const need5m = isPriorityCoin || !Array.isArray(prevRaw['5m']) || prevRaw['5m'].length < 20 || (nowTs - Number(prevRaw._ts5m || 0)) > HTF_TTL_5M_MS;
+          const need1h = !Array.isArray(prevRaw['1h']) || prevRaw['1h'].length < 20 || (nowTs - Number(prevRaw._ts1h || 0)) > HTF_TTL_1H_MS;
+          const need4h = !Array.isArray(prevRaw['4h']) || prevRaw['4h'].length < 3 || (nowTs - Number(prevRaw._ts4h || 0)) > HTF_TTL_4H_MS;
+          const need1d = !Array.isArray(prevRaw['1d']) || prevRaw['1d'].length < 10 || (nowTs - Number(prevRaw._ts1d || 0)) > HTF_TTL_1D_MS;
+
+          // Fetch 1m every cycle + 5m/HTF according to freshness TTL (reduces rate-limit pressure & keeps cycle <95s)
           const [ohlcv1m, ohlcv1h, ohlcv4h, ohlcv1d, ohlcv5m] = await Promise.all([
             fetchOHLCVSafe(currentEx, realFetchSymbol, '1m', 60, isPriorityCoin),
-            fetchOHLCVSafe(currentEx, realFetchSymbol, '1h', 100, isPriorityCoin),
-            fetchOHLCVSafe(currentEx, realFetchSymbol, '4h', 20, isPriorityCoin),
-            fetchOHLCVSafe(currentEx, realFetchSymbol, '1d', 30, isPriorityCoin),
-            fetchOHLCVSafe(currentEx, realFetchSymbol, '5m', 100, isPriorityCoin)
+            need1h ? fetchOHLCVSafe(currentEx, realFetchSymbol, '1h', 100, isPriorityCoin) : Promise.resolve(prevRaw['1h']),
+            need4h ? fetchOHLCVSafe(currentEx, realFetchSymbol, '4h', 20, isPriorityCoin) : Promise.resolve(prevRaw['4h']),
+            need1d ? fetchOHLCVSafe(currentEx, realFetchSymbol, '1d', 30, isPriorityCoin) : Promise.resolve(prevRaw['1d']),
+            need5m ? fetchOHLCVSafe(currentEx, realFetchSymbol, '5m', 100, isPriorityCoin) : Promise.resolve(prevRaw['5m'])
           ]);
-      
+
           if (ohlcv15m.length >= 26) {
-            const cleanSym = symbol.split(':')[0].replace(/[\/:]/g, '').toUpperCase();
             GLOBAL_RAW_OHLCV[cleanSym] = {
               "15m": ohlcv15m,
               "1m": ohlcv1m || [],
               "5m": ohlcv5m || [],
               "1h": ohlcv1h || [],
               "4h": ohlcv4h || [],
-              "1d": ohlcv1d || []
+              "1d": ohlcv1d || [],
+              _ts5m: need5m && ohlcv5m?.length ? nowTs : (prevRaw._ts5m || nowTs),
+              _ts1h: need1h && ohlcv1h?.length ? nowTs : (prevRaw._ts1h || nowTs),
+              _ts4h: need4h && ohlcv4h?.length ? nowTs : (prevRaw._ts4h || nowTs),
+              _ts1d: need1d && ohlcv1d?.length ? nowTs : (prevRaw._ts1d || nowTs),
+              _updatedAt: nowTs
             };
 
             const closes15 = ohlcv15m.map(h => h[4] as number);
@@ -462,6 +591,14 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
               }
             }
 
+            const structuralPivots = extractNearestStructuralPivots({
+              highs1h: Array.isArray(ohlcv1h) ? ohlcv1h.map((h) => h[2] as number) : undefined,
+              lows1h: Array.isArray(ohlcv1h) ? ohlcv1h.map((h) => h[3] as number) : undefined,
+              highs5m: Array.isArray(ohlcv5m) ? ohlcv5m.map((h) => h[2] as number) : undefined,
+              lows5m: Array.isArray(ohlcv5m) ? ohlcv5m.map((h) => h[3] as number) : undefined,
+              price
+            });
+
             const volumeSpikeVal = computeVolumeSpikeRatio(ohlcv15m);
             const candles1mFormatted = Array.isArray(ohlcv1m)
               ? ohlcv1m.slice(-15).map((c) => ({
@@ -517,6 +654,10 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
                 swingLow1h,
                 localHigh5m,
                 localLow5m,
+                pivotHigh1h: structuralPivots.pivotHigh1h,
+                pivotLow1h: structuralPivots.pivotLow1h,
+                pivotHigh5m: structuralPivots.pivotHigh5m,
+                pivotLow5m: structuralPivots.pivotLow5m,
                 isLiquiditySweep5m,
                 isLiquiditySweepLow5m,
                 hasFvg5mAbove,
@@ -530,8 +671,11 @@ export async function updateTrueOHLCV(ctx: MarketDataCollectorContext): Promise<
         } catch (e: any) {
           console.error(`[OHLCV] Error for ${symbol}:`, e.message);
         }
-      }));
-      await new Promise(resolve => setTimeout(resolve, 150)); // Delay between batches
+      }
+    };
+    const activeWorkers = Math.min(workerCount, symbolsToUpdate.length);
+    if (activeWorkers > 0) {
+      await Promise.all(Array.from({ length: activeWorkers }, () => runSymbolWorker()));
     }
   } catch (e: any) {
     console.error('[OHLCV] Global Error:', e.message);
@@ -658,7 +802,22 @@ export async function updateDerivativesData(ctx: MarketDataCollectorContext): Pr
 export async function checkOrderBooks(ctx: MarketDataCollectorContext): Promise<void> {
   const CACHE = ctx.getCacheSignals();
   if (!CACHE || !CACHE.data) return;
-  const topSignals = CACHE.data.slice(0, 20);
+  const virtualTrades = ctx.getVirtualTrades ? ctx.getVirtualTrades() : [];
+  const openSymbols = new Set(
+    (virtualTrades || []).filter((t: any) => t.status === 'OPEN' && t.symbol).map((t: any) => normalizeSymbol(t.symbol))
+  );
+  const openSignals = CACHE.data.filter((s: any) => s?.symbol && openSymbols.has(normalizeSymbol(s.symbol)));
+  const topSlice = CACHE.data.slice(0, 20);
+  const seenClean = new Set<string>();
+  const topSignals: any[] = [];
+  for (const sig of [...openSignals, ...topSlice]) {
+    if (!sig?.symbol) continue;
+    const norm = normalizeSymbol(sig.symbol);
+    if (seenClean.has(norm)) continue;
+    seenClean.add(norm);
+    topSignals.push(sig);
+    if (topSignals.length >= 25) break;
+  }
   const weex = ctx.getCcxtExchange('weex') || new ccxt.weex({ enableRateLimit: true });
   const orderBookImbalance = ctx.getOrderBookImbalance();
   const GLOBAL_ORDER_BOOK_HISTORY = ctx.getGlobalOrderBookHistory();
@@ -739,7 +898,7 @@ export async function checkOrderBooks(ctx: MarketDataCollectorContext): Promise<
 
       const total = bidVolume + askVolume;
       const imbalance = total > 0 ? ((askVolume - bidVolume) / total) * 100 : 0;
-      const cleanSym = signal.symbol.replace('/', '');
+      const cleanSym = normalizeSymbol(signal.symbol);
       orderBookImbalance[cleanSym] = { 
         bidVolume, 
         askVolume, 
@@ -1014,30 +1173,44 @@ export function updateLocalCandlesForSymbol(cleanSym: string, finalPrice: number
 }
 
 export function getWallAdjustedTp(symbol: string, isSell: boolean, currentPrice: number, targetTpPrice: number, ctx: MarketDataCollectorContext): number {
-  if (!isSell) return targetTpPrice; // Only apply to shorts as specified
-  const cleanSym = symbol.replace(/[\/:]/g, '').toUpperCase();
+  const cleanSym = normalizeSymbol(symbol);
   const orderBookImbalance = ctx.getOrderBookImbalance();
   const obData = orderBookImbalance[cleanSym];
   if (!obData || !obData.walls) return targetTpPrice;
-  
-  // Find bid walls that are below current price but above or very close to our target tpPrice, within 1.5% from current price
-  const bidWalls = obData.walls.filter((w: any) => w.type === 'bid' && w.price < currentPrice && w.price >= currentPrice * 0.985);
-  if (bidWalls.length === 0) return targetTpPrice;
-  
-  // Sort bid walls by highest price (closest to current price, i.e., the first barrier on the short's path)
-  bidWalls.sort((a: any, b: any) => b.price - a.price);
-  
-  for (const wall of bidWalls) {
-    if (wall.price > targetTpPrice) {
-      // Front-run the bid wall by placing TP slightly above it (e.g. 0.05% higher)
-      const adjustedTp = formatPricePrecision(wall.price * 1.0005);
-      if (adjustedTp < currentPrice) {
-        console.log(`[ORDER BOOK FILTER] Adjusting TP for ${symbol} SHORT from ${targetTpPrice} to ${adjustedTp} to front-run bid wall at ${wall.price} (size: $${wall.size.toFixed(0)})`);
-        return adjustedTp;
+
+  if (isSell) {
+    // SHORT: Find bid walls below currentPrice but above targetTpPrice, within 1.5% from current price
+    const bidWalls = obData.walls.filter((w: any) => w.type === 'bid' && w.price < currentPrice && w.price >= currentPrice * 0.985);
+    if (bidWalls.length === 0) return targetTpPrice;
+
+    bidWalls.sort((a: any, b: any) => b.price - a.price);
+    for (const wall of bidWalls) {
+      if (wall.price > targetTpPrice) {
+        const adjustedTp = formatPricePrecision(wall.price * 1.0005);
+        if (adjustedTp < currentPrice) {
+          console.log(`[ORDER BOOK FILTER] Adjusting TP for ${symbol} SHORT from ${targetTpPrice} to ${adjustedTp} to front-run bid wall at ${wall.price} (size: $${wall.size.toFixed(0)})`);
+          return adjustedTp;
+        }
       }
     }
+    return targetTpPrice;
+  } else {
+    // LONG: Find ask walls above currentPrice but below targetTpPrice, within 3.5% from current price
+    const askWalls = obData.walls.filter((w: any) => w.type === 'ask' && w.price > currentPrice && w.price <= currentPrice * 1.035);
+    if (askWalls.length === 0) return targetTpPrice;
+
+    askWalls.sort((a: any, b: any) => a.price - b.price);
+    for (const wall of askWalls) {
+      if (wall.price < targetTpPrice) {
+        const adjustedTp = formatPricePrecision(wall.price * 0.9995);
+        if (adjustedTp > currentPrice) {
+          console.log(`[ORDER BOOK FILTER] Adjusting TP for ${symbol} LONG from ${targetTpPrice} to ${adjustedTp} to front-run ask wall at ${wall.price} (size: $${wall.size.toFixed(0)})`);
+          return adjustedTp;
+        }
+      }
+    }
+    return targetTpPrice;
   }
-  return targetTpPrice;
 }
 
 export class MarketDataCollectorService {
@@ -1080,14 +1253,11 @@ export class MarketDataCollectorService {
 
   public startBackgroundSchedules(): void {
     const isMain = this.ctx.isMainThread();
-    if (!isMain) {
-      this.trueOhlcvInterval = setInterval(() => this.updateTrueOHLCV(), 2 * 60 * 1000);
-      setTimeout(() => this.updateTrueOHLCV(), 15000);
-      this.orderBooksInterval = setInterval(() => this.checkOrderBooks(), 15000);
-    } else {
+    if (isMain) {
       this.derivativesInterval = setInterval(() => this.updateDerivativesData(), 5 * 60 * 1000);
       this.updateDerivativesData();
     }
+    // Worker thread OHLCV and orderbook intervals are managed centrally via runGuarded in server.ts to prevent duplicate schedules.
   }
 
   public stopBackgroundSchedules(): void {

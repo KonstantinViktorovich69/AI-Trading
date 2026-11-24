@@ -1181,6 +1181,47 @@ describe('AutoPilotEngine: Queue Balancing & Non-Monopolization Regression Tests
         expect(funnel.aggregated['stale_data|stale_btc_candidate_ohlcv']).toBe(1);
         resetFunnelForTest();
       });
+
+      it('does NOT reject candidate on low p (< 0.32) when requireModelMaturity=true and model is immature', async () => {
+        resetFunnelForTest();
+        const executeMainVirtualAutoEntry = vi.fn(async (params) => ({
+          executed: true,
+          status: 'OPEN',
+          trade: { id: `VT-${params.symbol}`, symbol: params.symbol, side: 'LONG', status: 'OPEN' }
+        }));
+
+        const { deps } = createMockAutopilotDeps({
+          executeMainVirtualAutoEntry,
+          calculateConfidenceProbability: vi.fn(() => ({ p: 0.15, features: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] })),
+          getGlobalSettings: () => ({
+            isAutopilotEnabled: true,
+            tradingMode: 'virtual',
+            tradingExecutionMode: 'auto',
+            autopilotAggressiveness: 'aggressive',
+            allowedTradingDirections: 'BOTH',
+            maxActivePositionsVirtual: 6,
+            maxSameDirectionPositions: 3,
+            virtualBalance: 1000,
+            isCommitteeConsensusCheckEnabled: false,
+            requireModelMaturity: true,
+            modelMinSamplesForAdjustment: 100
+          }),
+          getVirtualTrades: () => [],
+          getCacheSignals: () => ({
+            data: [
+              { rawSymbol: 'SOL/USDT', signal: 'LONG', aiScore: 92, price: 150, type: 'SAR REVERSAL', matchedPattern: 'SAR Reversal', volumeSpike: 2.0, volume24h: 500000 }
+            ],
+            lastUpdated: Date.now(),
+            marketRegime: 'RANGING',
+            marketHealth: 80,
+            btcTrend24h: 0.5
+          })
+        });
+
+        await runAutopilotAndVirtualTradeEntry(deps);
+        expect(executeMainVirtualAutoEntry).toHaveBeenCalledTimes(1);
+        resetFunnelForTest();
+      });
     });
   });
 });

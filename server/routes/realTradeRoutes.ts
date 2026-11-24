@@ -6,6 +6,7 @@ import { isEntryPaused } from '../services/entryGate.ts';
 import { evaluateEvidenceGate } from '../services/evidenceGate.ts';
 import { resolveEvidenceTrades } from '../services/tradeArchive.ts';
 import { getCostModel, getShadowTakerCostModel } from '../services/costModel.ts';
+import { formatPriceStr } from '../utils/pricePrecision.ts';
 
 export interface RealTradeRouterContext {
   getGlobalSettings: () => any;
@@ -148,45 +149,7 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
     }
   });
 
-  // POST /api/settings/telegram/test
-  router.post('/settings/telegram/test', async (req: Request, res: Response) => {
-    const { botToken, chatId } = req.body;
-    const result = await ctx.sendTelegramTestMessage(botToken, chatId);
-    if (!result.success) {
-      return res.status(400).json({ success: false, error: result.error });
-    }
-    res.json({ success: true });
-  });
-
-  // POST /api/settings/exchange/test
-  router.post('/settings/exchange/test', async (req: Request, res: Response) => {
-    const exchange = normalizeExchangeId(req.body.exchange);
-    const apiKey = req.body.apiKey?.trim();
-    const apiSecret = req.body.apiSecret?.trim();
-    const password = req.body.password?.trim();
-    try {
-      const exClass = (ccxt.pro as any)[exchange] || (ccxt as any)[exchange];
-      if (!exClass) {
-        return res.json({ success: false, error: 'Биржа не поддерживается' });
-      }
-      const defaultOptions = { defaultType: 'swap' };
-      const client = new exClass({
-        apiKey,
-        secret: apiSecret,
-        password,
-        enableRateLimit: true,
-        options: defaultOptions,
-        headers: ctx.WEEX_HEADERS
-      });
-      
-      // Check balance to verify auth
-      await client.fetchBalance({ type: defaultOptions.defaultType });
-      
-      res.json({ success: true, message: 'Успешное подключение к бирже' });
-    } catch (error) {
-      res.json({ success: false, error: ctx.enrichExchangeError(error) });
-    }
-  });
+  // Canonical /settings/telegram/test and /settings/exchange/test live in settingsRoutes.ts (with CONFIGURED_SECRET_MASK support).
 
   // GET /api/exchange/balance
   router.get('/exchange/balance', async (req: Request, res: Response) => {
@@ -585,7 +548,7 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
                 `🔔 <b>Синхронизация закрытия сделки</b>\n\n` +
                 `Монета: <b>${dbTrade.symbol.replace(/[\/:]/g, '')}</b> была закрыта вручную или по СЛ/ТП на самой бирже.\n` +
                 `Терминал синхронизировал эту информацию и перевел сделку в архив.\n` +
-                `Финансовый результат зафиксирован: <b>${totalPnlPercent > 0 ? '+' : ''}${totalPnlPercent.toFixed(2)}%</b> (Выход: $${clPrice.toFixed(5)})`
+                `Финансовый результат зафиксирован: <b>${totalPnlPercent > 0 ? '+' : ''}${totalPnlPercent.toFixed(2)}%</b> (Выход: $${formatPriceStr(clPrice)})`
               ).catch(() => {});
             } else {
               console.log(`[REAL SYNC] Healed trade ${dbTrade.id} successfully. New close price: $${clPrice}, PnL: ${totalPnlPercent.toFixed(2)}%`);

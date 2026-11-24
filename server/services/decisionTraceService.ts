@@ -272,7 +272,9 @@ export class DecisionTraceService {
     const rawScore = totalWeight > 0 ? (weightedSum - dissentPenalty) / totalWeight : 50;
     const consensusScore = Math.max(0, Math.round(rawScore));
     const requiredScore = params.requiredScore || 75;
-    const hasRejections = (params.blockLocks && params.blockLocks.length > 0);
+    const locks = params.blockLocks || [];
+    const hasCriticalLocks = locks.some(b => b === 'Blacklist' || b === 'Late' || b === 'Sweep/Wick');
+    const hasRejections = hasCriticalLocks || locks.length >= 2;
     const passedConsensus = !hasRejections && (consensusScore >= requiredScore);
 
     return {

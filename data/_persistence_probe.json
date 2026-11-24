@@ -1,18 +1,22 @@
 {
-  "counter": 33,
-  "timestamp": 1794986189685,
-  "iso": "2026-11-18T07:16:29.685Z",
-  "startedAt": 1794985348717,
-  "pid": 1751,
+  "counter": 98,
+  "timestamp": 1795523175476,
+  "iso": "2026-11-24T12:26:15.476Z",
+  "startedAt": 1795522934207,
+  "pid": 4130,
   "previousProbeOnBoot": {
     "found": true,
-    "counter": 18,
-    "timestamp": 1794982132490,
-    "iso": "2026-11-18T06:08:52.490Z",
-    "startedAt": 1794981171686,
+    "counter": 93,
+    "timestamp": 1795522145438,
+    "iso": "2026-11-24T12:09:05.438Z",
+    "startedAt": 1795521844120,
     "copyFound": true,
-    "copyCounter": 18
+    "copyCounter": 93,
+    "ignoredFound": true,
+    "ignoredCounter": 81,
+    "ignoredTimestamp": 1795522909341,
+    "ignoredIso": "2026-11-24T12:21:49.341Z"
   },
   "stateRevision": 1,
-  "updatedAt": 1794986189686
+  "updatedAt": 1795523175477
 }

@@ -9,6 +9,7 @@
 import { calculateOteEntryZone } from './oteEntryCalculator.ts';
 import { calculateStructuralStopLoss, calculateStructuralTpLadder } from './structuralExitLevels.ts';
 import { evaluateExitPolicy, type ExitTradeSnapshot, type ExitMarketSnapshot } from './exitPolicy.ts';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 export type SimulationScenarioId = 'ACTUAL' | 'OTE_ENTRY' | 'TRAILING_STOP' | 'PTTP_PROFIT' | 'BREAKEVEN_QUICK';
 
@@ -72,22 +73,69 @@ export interface TimeMachineBatchSummary {
   simulatedAt: number;
 }
 
+const ROUND_TURN_FEE_DEC = 0.001; // 0.1% round-turn fee matching quant.ts getUnifiedTradeClosePnl
+
+function sliceCandlesForTrade(
+  candles: Array<[number, number, number, number, number, number]>,
+  trade: any,
+  candleMs: number
+): Array<[number, number, number, number, number, number]> {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
+  const hasExplicitBounds =
+    typeof trade?.openTime === 'number' &&
+    Number.isFinite(trade.openTime) &&
+    trade.openTime > 0 &&
+    typeof trade?.closeTime === 'number' &&
+    Number.isFinite(trade.closeTime) &&
+    trade.closeTime >= trade.openTime;
+
+  if (!hasExplicitBounds) {
+    return candles;
+  }
+
+  const fromTs = trade.openTime - candleMs;
+  const toTs = trade.closeTime + candleMs;
+  return candles.filter((c) => typeof c?.[0] === 'number' && c[0] >= fromTs && c[0] <= toTs);
+}
+
+function inferCandleStepMs(candles: Array<[number, number, number, number, number, number]>, fallbackMs = 15 * 60000): number {
+  if (Array.isArray(candles) && candles.length >= 2) {
+    let minDiff = Infinity;
+    const limit = Math.min(candles.length, 20);
+    for (let i = 1; i < limit; i++) {
+      const diff = Number(candles[i]?.[0]) - Number(candles[i - 1]?.[0]);
+      if (Number.isFinite(diff) && diff >= 60000 && diff < minDiff) {
+        minDiff = diff;
+      }
+    }
+    if (minDiff <= 3600000) {
+      return minDiff;
+    }
+  }
+  return fallbackMs;
+}
+
 /**
  * Симулирует одну завершенную сделку по нескольким альтернативным стратегиям выхода и входа.
  */
 export function simulateTradeAlternatives(
   trade: any,
-  candles: Array<[number, number, number, number, number, number]> // [ts, open, high, low, close, vol]
+  candles: Array<[number, number, number, number, number, number]>, // [ts, open, high, low, close, vol]
+  options?: { timeframeMs?: number }
 ): TradeTimeMachineAnalysis {
   const side: 'LONG' | 'SHORT' = trade.side === 'LONG' ? 'LONG' : 'SHORT';
   const leverage = trade.leverage || 5;
   const amount = trade.amount || trade.initialMargin || 25;
-  const actualEntry = trade.entryPrice || (candles.length > 0 ? candles[0][1] : 100);
+  const stepMs = inferCandleStepMs(candles, options?.timeframeMs ?? 15 * 60000);
+  const windowCandles = sliceCandlesForTrade(candles, trade, stepMs);
+  const effectiveCandles = windowCandles;
+
+  const actualEntry = trade.entryPrice || (effectiveCandles.length > 0 ? effectiveCandles[0][1] : 100);
   const actualExit = trade.closePrice || trade.exitPrice || actualEntry;
   const actualPnlPct = typeof trade.pnlPercent === 'number' ? trade.pnlPercent : ((actualExit - actualEntry) / actualEntry) * (side === 'LONG' ? 1 : -1) * leverage * 100;
   const actualCloseReason = trade.closeReason || (trade as any).closeReasonCode || 'MARKET_CLOSE';
-  const openTime = trade.openTime || trade.createdAt || (candles.length > 0 ? candles[0][0] : Date.now() - 3600000);
-  const closeTime = trade.closeTime || trade.closedAt || (candles.length > 0 ? candles[candles.length - 1][0] : Date.now());
+  const openTime = trade.openTime || trade.createdAt || (effectiveCandles.length > 0 ? effectiveCandles[0][0] : Date.now() - 3600000);
+  const closeTime = trade.closeTime || trade.closedAt || (effectiveCandles.length > 0 ? effectiveCandles[effectiveCandles.length - 1][0] : Date.now());
 
   // Базовый фактический результат
   const actualResult: ScenarioSimulationResult = {
@@ -105,8 +153,8 @@ export function simulateTradeAlternatives(
     executedOtePullback: false
   };
 
-  // Если свечи недоступны, возвращаем фактический результат с пометкой о пропуске
-  if (!candles || !Array.isArray(candles) || candles.length === 0) {
+  // Если свечи для интервала сделки недоступны, возвращаем фактический результат с пометкой о пропуске
+  if (!effectiveCandles || !Array.isArray(effectiveCandles) || effectiveCandles.length === 0) {
     return {
       tradeId: trade.id || `trade_${Date.now()}`,
       symbol: trade.symbol,
@@ -126,22 +174,22 @@ export function simulateTradeAlternatives(
       },
       bestScenario: 'ACTUAL',
       deltaPnlVsActual: 0,
-      recommendedAction: 'Пропущено: нет 15-минутных свечей для симуляции',
+      recommendedAction: 'Пропущено: нет свечей WEEX за период сделки',
       skipped: 'NO_CANDLES'
     };
   }
 
   // Сценарий 1: OTE Entry (Optimal Trade Entry 0.50-0.618 Fib)
-  const oteRes = simulateOteEntryScenario(trade, candles, side, leverage, amount, actualResult);
+  const oteRes = simulateOteEntryScenario(trade, effectiveCandles, side, leverage, amount, actualResult, stepMs);
 
   // Сценарий 2: Dynamic Trailing Stop (активация при +5%, дистанция 1.5%)
-  const trailingRes = simulateTrailingStopScenario(trade, candles, side, leverage, amount, actualEntry, actualResult);
+  const trailingRes = simulateTrailingStopScenario(trade, effectiveCandles, side, leverage, amount, actualEntry, actualResult, stepMs);
 
   // Сценарий 3: PTTP (Partial Take Profit Trailing: откат 35% от пика при достижении +12%)
-  const pttpRes = simulatePttpScenario(trade, candles, side, leverage, amount, actualEntry, actualResult);
+  const pttpRes = simulatePttpScenario(trade, effectiveCandles, side, leverage, amount, actualEntry, actualResult, stepMs);
 
   // Сценарий 4: Quick Breakeven (перенос стопа в +0.3% при достижении +2.0%)
-  const breakevenRes = simulateBreakevenScenario(trade, candles, side, leverage, amount, actualEntry, actualResult);
+  const breakevenRes = simulateBreakevenScenario(trade, effectiveCandles, side, leverage, amount, actualEntry, actualResult, stepMs);
 
   const scenarios: Record<SimulationScenarioId, ScenarioSimulationResult> = {
     ACTUAL: actualResult,
@@ -200,15 +248,16 @@ function simulateOteEntryScenario(
   side: 'LONG' | 'SHORT',
   leverage: number,
   amount: number,
-  fallback: ScenarioSimulationResult
+  fallback: ScenarioSimulationResult,
+  stepMs: number
 ): ScenarioSimulationResult {
   const firstCandle = candles[0];
   const refPrice = trade.entryPrice || firstCandle[1];
-  
+
   // Расчет экстремумов для зоны OTE
   const localLow = firstCandle[3];
   const localHigh = firstCandle[2];
-  
+
   const oteCalc = calculateOteEntryZone({
     isSellSignal: side === 'SHORT',
     price: refPrice,
@@ -236,7 +285,6 @@ function simulateOteEntryScenario(
   }
 
   if (!oteFilled) {
-    // Если откат в OTE не произошел в первые 15 минут, используем фактическую цену входа со штрафом за проскальзывание
     return {
       ...fallback,
       scenarioId: 'OTE_ENTRY',
@@ -245,24 +293,26 @@ function simulateOteEntryScenario(
     };
   }
 
-  // Расчет результата от цены OTE до цены выхода фактической сделки
   const exitPrice = fallback.exitPrice;
-  const pnlPct = side === 'LONG'
+  const rawPnlPct = side === 'LONG'
     ? ((exitPrice - targetOteEntry) / targetOteEntry) * leverage * 100
     : ((targetOteEntry - exitPrice) / targetOteEntry) * leverage * 100;
+  const feePct = ROUND_TURN_FEE_DEC * leverage * 100;
+  const pnlPct = rawPnlPct - feePct;
+  const offsetMin = Math.round((filledCandleIdx * stepMs) / 60000);
 
   return {
     scenarioId: 'OTE_ENTRY',
     scenarioName: 'Вход в зоне OTE (0.618 Fib)',
-    entryPrice: Number(targetOteEntry.toFixed(5)),
+    entryPrice: formatPricePrecision(targetOteEntry),
     exitPrice,
     pnlPercent: Number(pnlPct.toFixed(2)),
     pnlUsdt: Number(((pnlPct / 100) * amount).toFixed(2)),
-    closeReason: `OTE-вход исполнен на ${filledCandleIdx}m от начала; закрыт по ${fallback.closeReason}`,
+    closeReason: `OTE-вход исполнен на ${offsetMin}m от начала; закрыт по ${fallback.closeReason}`,
     isWin: pnlPct > 0,
     maxFavorableExcursionPct: Math.max(0, pnlPct),
     maxAdverseExcursionPct: Math.min(0, pnlPct),
-    durationMinutes: Math.max(1, fallback.durationMinutes - filledCandleIdx),
+    durationMinutes: Math.max(1, fallback.durationMinutes - offsetMin),
     executedOtePullback: true
   };
 }
@@ -277,7 +327,8 @@ function simulateTrailingStopScenario(
   leverage: number,
   amount: number,
   entryPrice: number,
-  fallback: ScenarioSimulationResult
+  fallback: ScenarioSimulationResult,
+  stepMs: number
 ): ScenarioSimulationResult {
   let highestPnlPct = 0;
   let trailingActive = false;
@@ -285,12 +336,12 @@ function simulateTrailingStopScenario(
   let exitPnlPct = fallback.pnlPercent;
   let closeReason = fallback.closeReason;
   let duration = fallback.durationMinutes;
+  const feePct = ROUND_TURN_FEE_DEC * leverage * 100;
 
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
     const high = c[2];
     const low = c[3];
-    const close = c[4];
 
     const currentPnlHigh = side === 'LONG'
       ? ((high - entryPrice) / entryPrice) * leverage * 100
@@ -311,12 +362,13 @@ function simulateTrailingStopScenario(
     if (trailingActive) {
       const dropFromPeak = highestPnlPct - currentPnlLow;
       if (dropFromPeak >= 1.5) {
-        exitPnlPct = highestPnlPct - 1.5;
+        const grossExitPct = highestPnlPct - 1.5;
+        exitPnlPct = grossExitPct - feePct;
         exitPrice = side === 'LONG'
-          ? entryPrice * (1 + (exitPnlPct / (leverage * 100)))
-          : entryPrice * (1 - (exitPnlPct / (leverage * 100)));
+          ? entryPrice * (1 + (grossExitPct / (leverage * 100)))
+          : entryPrice * (1 - (grossExitPct / (leverage * 100)));
         closeReason = `Trailing Stop Hit (-1.5% от пика +${highestPnlPct.toFixed(1)}%)`;
-        duration = i + 1;
+        duration = Math.max(1, Math.round(((i + 1) * stepMs) / 60000));
         break;
       }
     }
@@ -326,7 +378,7 @@ function simulateTrailingStopScenario(
     scenarioId: 'TRAILING_STOP',
     scenarioName: 'Динамический Trailing Stop',
     entryPrice,
-    exitPrice: Number(exitPrice.toFixed(5)),
+    exitPrice: formatPricePrecision(exitPrice),
     pnlPercent: Number(exitPnlPct.toFixed(2)),
     pnlUsdt: Number(((exitPnlPct / 100) * amount).toFixed(2)),
     closeReason,
@@ -348,7 +400,8 @@ function simulatePttpScenario(
   leverage: number,
   amount: number,
   entryPrice: number,
-  fallback: ScenarioSimulationResult
+  fallback: ScenarioSimulationResult,
+  stepMs: number
 ): ScenarioSimulationResult {
   let highestPnlPct = 0;
   let pttpTriggered = false;
@@ -356,6 +409,7 @@ function simulatePttpScenario(
   let exitPnlPct = fallback.pnlPercent;
   let closeReason = fallback.closeReason;
   let duration = fallback.durationMinutes;
+  const feePct = ROUND_TURN_FEE_DEC * leverage * 100;
 
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
@@ -382,12 +436,13 @@ function simulatePttpScenario(
       const allowedGiveback = highestPnlPct * 0.35; // 35% откат от пика
       const currentGiveback = highestPnlPct - currentPnlLow;
       if (currentGiveback >= allowedGiveback) {
-        exitPnlPct = highestPnlPct - allowedGiveback;
+        const grossExitPct = highestPnlPct - allowedGiveback;
+        exitPnlPct = grossExitPct - feePct;
         exitPrice = side === 'LONG'
-          ? entryPrice * (1 + (exitPnlPct / (leverage * 100)))
-          : entryPrice * (1 - (exitPnlPct / (leverage * 100)));
+          ? entryPrice * (1 + (grossExitPct / (leverage * 100)))
+          : entryPrice * (1 - (grossExitPct / (leverage * 100)));
         closeReason = `PTTP Trailing Lock (зафиксировано +${exitPnlPct.toFixed(1)}% после пика +${highestPnlPct.toFixed(1)}%)`;
-        duration = i + 1;
+        duration = Math.max(1, Math.round(((i + 1) * stepMs) / 60000));
         break;
       }
     }
@@ -397,7 +452,7 @@ function simulatePttpScenario(
     scenarioId: 'PTTP_PROFIT',
     scenarioName: 'PTTP трейлинг от пика',
     entryPrice,
-    exitPrice: Number(exitPrice.toFixed(5)),
+    exitPrice: formatPricePrecision(exitPrice),
     pnlPercent: Number(exitPnlPct.toFixed(2)),
     pnlUsdt: Number(((exitPnlPct / 100) * amount).toFixed(2)),
     closeReason,
@@ -419,13 +474,15 @@ function simulateBreakevenScenario(
   leverage: number,
   amount: number,
   entryPrice: number,
-  fallback: ScenarioSimulationResult
+  fallback: ScenarioSimulationResult,
+  stepMs: number
 ): ScenarioSimulationResult {
   let reachedThreshold = false;
   let exitPrice = fallback.exitPrice;
   let exitPnlPct = fallback.pnlPercent;
   let closeReason = fallback.closeReason;
   let duration = fallback.durationMinutes;
+  const feePct = ROUND_TURN_FEE_DEC * leverage * 100;
 
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
@@ -445,12 +502,13 @@ function simulateBreakevenScenario(
     }
 
     if (reachedThreshold && currentPnlLow <= 0.3) {
+      const grossExitPct = 0.3 + feePct;
       exitPnlPct = 0.3;
       exitPrice = side === 'LONG'
-        ? entryPrice * (1 + (0.3 / (leverage * 100)))
-        : entryPrice * (1 - (0.3 / (leverage * 100)));
+        ? entryPrice * (1 + (grossExitPct / (leverage * 100)))
+        : entryPrice * (1 - (grossExitPct / (leverage * 100)));
       closeReason = 'Quick Breakeven Stop (+0.3% гарантированный безубыток)';
-      duration = i + 1;
+      duration = Math.max(1, Math.round(((i + 1) * stepMs) / 60000));
       break;
     }
   }
@@ -459,7 +517,7 @@ function simulateBreakevenScenario(
     scenarioId: 'BREAKEVEN_QUICK',
     scenarioName: 'Быстрый безубыток (+2%)',
     entryPrice,
-    exitPrice: Number(exitPrice.toFixed(5)),
+    exitPrice: formatPricePrecision(exitPrice),
     pnlPercent: Number(exitPnlPct.toFixed(2)),
     pnlUsdt: Number(((exitPnlPct / 100) * amount).toFixed(2)),
     closeReason,

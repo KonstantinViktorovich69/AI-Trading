@@ -1,5 +1,6 @@
 import { evaluateExitPolicy, type ExitPolicySettings } from './exitPolicy.ts';
 import type { CloseReasonCode } from './tradeSchema.ts';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 export const GAP_REPLAY_SL_SLIPPAGE_PCT = 0.05; // 0.05% slippage on Stop Loss during replay
 
@@ -139,8 +140,8 @@ export function replayGapOnCandles(
         // Adverse slippage on SL:
         // LONG SL is executed lower by 0.05%, SHORT SL executed higher by 0.05%
         const executionPrice = isLong
-          ? Number((currentStopLoss * (1 - GAP_REPLAY_SL_SLIPPAGE_PCT / 100)).toFixed(5))
-          : Number((currentStopLoss * (1 + GAP_REPLAY_SL_SLIPPAGE_PCT / 100)).toFixed(5));
+          ? formatPricePrecision(currentStopLoss * (1 - GAP_REPLAY_SL_SLIPPAGE_PCT / 100))
+          : formatPricePrecision(currentStopLoss * (1 + GAP_REPLAY_SL_SLIPPAGE_PCT / 100));
 
         terminal = {
           kind: 'STOP_LOSS',
@@ -177,8 +178,8 @@ export function replayGapOnCandles(
       // Breakeven Guard: unleveraged >= 1.50% or netPnl >= 5.50%
       if ((unleveragedPnl >= 1.50 || netPnl >= 5.50) && !isProtected) {
         const breakevenPrice = isLong
-          ? Number((entryPrice * 1.0035).toFixed(5))
-          : Number((entryPrice * 0.9965).toFixed(5));
+          ? formatPricePrecision(entryPrice * 1.0035)
+          : formatPricePrecision(entryPrice * 0.9965);
 
         const shouldUpdateSl = !currentStopLoss || (
           isLong ? breakevenPrice > currentStopLoss : breakevenPrice < currentStopLoss
@@ -202,7 +203,7 @@ export function replayGapOnCandles(
         const lockProfitPrice = isLong
           ? entryPrice * (1 + (2.0 / leverage) / 100)
           : entryPrice * (1 - (2.0 / leverage) / 100);
-        currentStopLoss = Number(lockProfitPrice.toFixed(5));
+        currentStopLoss = formatPricePrecision(lockProfitPrice);
         isProtected = true;
         protectionLevel = 1;
         events.push({
@@ -216,7 +217,7 @@ export function replayGapOnCandles(
         const lockProfitPrice = isLong
           ? entryPrice * (1 + (5.0 / leverage) / 100)
           : entryPrice * (1 - (5.0 / leverage) / 100);
-        currentStopLoss = Number(lockProfitPrice.toFixed(5));
+        currentStopLoss = formatPricePrecision(lockProfitPrice);
         isProtected = true;
         protectionLevel = 2;
         events.push({

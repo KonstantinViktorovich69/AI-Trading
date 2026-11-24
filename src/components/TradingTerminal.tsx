@@ -5,6 +5,7 @@ import { twMerge } from 'tailwind-merge';
 import { cn } from '../lib/utils';
 import { mergeTradesById as mergeTradesByIdHelper } from '../lib/mergeTrades';
 import { buildSmartTaskFallback } from '../lib/smartTaskFallback';
+import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision';
 
 import { TradingChart } from './TradingChart';
 const AnalyticsTab = lazy(() => import('./AnalyticsTab').then(m => ({ default: m.default || m.AnalyticsTab })));
@@ -295,7 +296,7 @@ const SignalRow = React.memo(({ sig, onSelect, selected, latestPrice, favorites,
             ${(latestPrice || sig.price || 0).toLocaleString('en-US', { minimumFractionDigits: (sig.price || 0) < 1 ? 6 : 2 })}
           </div>
           <div className={cn("text-[9px] font-bold font-mono", isPassed ? "text-emerald-500/50" : "text-zinc-600")}>
-            {isShort ? 'ВХОД (MAX)' : 'ВХОД (MIN)'}: ${(sig.price || 0) > 10 ? (sig.price || 0).toFixed(2) : (sig.price || 0).toFixed(5)}
+            {isShort ? 'ВХОД (MAX)' : 'ВХОД (MIN)'}: ${(sig.price || 0) > 10 ? (sig.price || 0).toFixed(2) : formatPriceStr(sig.price || 0)}
           </div>
         </div>
       </td>
@@ -498,10 +499,10 @@ const ActiveTradeItem = ({
     const dist = Math.abs(finalTp - ep) || (ep * 0.06);
 
     return [
-      { targetPrice: Number((ep + sign * dist * 0.25).toFixed(5)), closeRatio: 0.25, executed: false },
-      { targetPrice: Number((ep + sign * dist * 0.50).toFixed(5)), closeRatio: 0.25, executed: false },
-      { targetPrice: Number((ep + sign * dist * 0.75).toFixed(5)), closeRatio: 0.25, executed: false },
-      { targetPrice: Number(finalTp.toFixed(5)), closeRatio: 0.25, executed: false }
+      { targetPrice: formatPricePrecision(ep + sign * dist * 0.25), closeRatio: 0.25, executed: false },
+      { targetPrice: formatPricePrecision(ep + sign * dist * 0.50), closeRatio: 0.25, executed: false },
+      { targetPrice: formatPricePrecision(ep + sign * dist * 0.75), closeRatio: 0.25, executed: false },
+      { targetPrice: formatPricePrecision(finalTp), closeRatio: 0.25, executed: false }
     ];
   }, [trade.tpStages, trade.entryPrice, trade.takeProfit, trade.side]);
 
@@ -534,7 +535,7 @@ const ActiveTradeItem = ({
     const isShort = trade.side === 'SHORT';
     const factor = (pctGain / 100) / trade.leverage;
     const targetPrice = isShort ? trade.entryPrice * (1 - factor) : trade.entryPrice * (1 + factor);
-    handleUpdateStage(index, { targetPrice: Number(targetPrice.toFixed(5)) });
+    handleUpdateStage(index, { targetPrice: formatPricePrecision(targetPrice) });
   };
 
   const getPriceFromPnlPct = (pct: number, isTp: boolean) => {
@@ -579,7 +580,7 @@ const ActiveTradeItem = ({
       setTpMode('PRICE');
       if (localTP && !isNaN(Number(localTP))) {
         const prc = getPriceFromPnlPct(Number(localTP), true);
-        setLocalTP(prc > 0 ? prc.toFixed(5) : '');
+        setLocalTP(prc > 0 ? formatPriceStr(prc) : '');
       }
     }
   };
@@ -595,7 +596,7 @@ const ActiveTradeItem = ({
       setSlMode('PRICE');
       if (localSL && !isNaN(Number(localSL))) {
         const prc = getPriceFromPnlPct(Number(localSL), false);
-        setLocalSL(prc > 0 ? prc.toFixed(5) : '');
+        setLocalSL(prc > 0 ? formatPriceStr(prc) : '');
       }
     }
   };
@@ -679,7 +680,7 @@ const ActiveTradeItem = ({
                 </span>
               )}
             </div>
-            <div className="text-[10px] text-zinc-500">Вход: ${(trade.entryPrice || 0).toFixed(5)}</div>
+            <div className="text-[10px] text-zinc-500">Вход: ${formatPriceStr(trade.entryPrice || 0)}</div>
           </div>
         </div>
 
@@ -794,7 +795,7 @@ const ActiveTradeItem = ({
                    <div className="bg-zinc-950/50 border border-zinc-800/50 p-2 rounded-lg">
                      <div className="text-[9px] text-zinc-500 uppercase">Цена</div>
                      <div className={cn("text-xs font-mono font-bold", isActualPrice ? "text-zinc-100" : "text-zinc-500")}>
-                       ${(currentSymbolPrice || 0).toFixed(5)}
+                       ${formatPriceStr(currentSymbolPrice || 0)}
                        {!isActualPrice && <span className="ml-1 text-[8px] animate-pulse">●</span>}
                      </div>
                    </div>
@@ -878,7 +879,7 @@ const ActiveTradeItem = ({
                          {localTP && !isNaN(Number(localTP)) && (
                            <div className="mt-1 text-[8px] text-zinc-500 font-mono">
                              {tpMode === 'PERCENT' ? (
-                               <span>~ ${getPriceFromPnlPct(Number(localTP), true).toFixed(5)}</span>
+                               <span>~ ${formatPriceStr(getPriceFromPnlPct(Number(localTP), true))}</span>
                              ) : (
                                <span>~ +{getPnlPctFromPrice(Number(localTP), true).toFixed(1)}% PnL</span>
                              )}
@@ -917,7 +918,7 @@ const ActiveTradeItem = ({
                          {localSL && !isNaN(Number(localSL)) && (
                            <div className="mt-1 text-[8px] text-zinc-500 font-mono">
                              {slMode === 'PERCENT' ? (
-                               <span>~ ${getPriceFromPnlPct(Number(localSL), false).toFixed(5)}</span>
+                               <span>~ ${formatPriceStr(getPriceFromPnlPct(Number(localSL), false))}</span>
                              ) : (
                                <span>~ -{getPnlPctFromPrice(Number(localSL), false).toFixed(1)}% PnL</span>
                              )}
@@ -1186,7 +1187,7 @@ const ActiveTradeItem = ({
                                   }}
                                   className="text-[10px] font-mono text-zinc-300 group-hover:text-indigo-400 transition-colors"
                                 >
-                                  ${(level || 0).toFixed(5)}
+                                  ${formatPriceStr(level || 0)}
                                 </button>
                               </div>
                             ))}
@@ -1197,7 +1198,7 @@ const ActiveTradeItem = ({
                         <div className="mt-1 text-[8px] text-zinc-500 flex justify-between">
                            <span>Новая цена входа (расчет):</span>
                            <span className="text-yellow-500 font-mono">
-                             ${((trade.amount + localAverageAmount) / ((trade.amount / trade.entryPrice) + (localAverageAmount / currentSymbolPrice))).toFixed(5)}
+                             ${formatPriceStr((trade.amount + localAverageAmount) / ((trade.amount / trade.entryPrice) + (localAverageAmount / currentSymbolPrice)))}
                            </span>
                         </div>
                       )}
@@ -1252,8 +1253,8 @@ const ActiveTradeItem = ({
                        {h.type === 'ADJUST_SL_TP' ? (
                          <div className="text-[10px] space-y-1">
                            <div className="flex justify-between font-mono text-zinc-400">
-                             <span>SL: <span className="text-red-400/90">${(h.price || 0).toFixed(5)}</span></span>
-                             <span>TP: <span className="text-emerald-400/90">${(h.amount || 0).toFixed(5)}</span></span>
+                             <span>SL: <span className="text-red-400/90">${formatPriceStr(h.price || 0)}</span></span>
+                             <span>TP: <span className="text-emerald-400/90">${formatPriceStr(h.amount || 0)}</span></span>
                            </div>
                            {h.notes && (
                              <p className="text-[9px] text-zinc-500 break-words border-t border-zinc-900/40 pt-1 leading-relaxed italic">
@@ -1263,7 +1264,7 @@ const ActiveTradeItem = ({
                          </div>
                        ) : (
                          <div className="flex justify-between text-[10px] font-mono text-zinc-400">
-                           <span>${(h.price || 0).toFixed(5)}</span>
+                           <span>${formatPriceStr(h.price || 0)}</span>
                            <span>${(h.amount || 0).toFixed(1)}</span>
                          </div>
                        )}
@@ -1664,7 +1665,7 @@ export function TradingTerminal({
       setCalcTpMode('PRICE');
       if (takeProfit && !isNaN(Number(takeProfit))) {
         const prc = getCalcPriceFromPnlPct(Number(takeProfit), true);
-        setTakeProfit(prc > 0 ? Number(prc.toFixed(5)) : '');
+        setTakeProfit(prc > 0 ? formatPricePrecision(prc) : '');
       }
     }
   };
@@ -1680,7 +1681,7 @@ export function TradingTerminal({
       setCalcSlMode('PRICE');
       if (stopLoss && !isNaN(Number(stopLoss))) {
         const prc = getCalcPriceFromPnlPct(Number(stopLoss), false);
-        setStopLoss(prc > 0 ? Number(prc.toFixed(5)) : '');
+        setStopLoss(prc > 0 ? formatPricePrecision(prc) : '');
       }
     }
   };
@@ -2450,16 +2451,16 @@ export function TradingTerminal({
       }
       
       const calculatedSl = isShort 
-        ? Number((lastPrice * 1.015).toFixed(5)) 
-        : Number((lastPrice * 0.985).toFixed(5));
+        ? formatPricePrecision(lastPrice * 1.015) 
+        : formatPricePrecision(lastPrice * 0.985);
       setStopLoss(prev => prev === calculatedSl ? prev : calculatedSl);
       
       // Strict 1:3 Risk to Reward Ratio (TP distance = 3 * SL distance)
       const slDist = Math.abs(entryPrice - calculatedSl);
       const tpDist = slDist * 3;
       const calculatedTp = isShort
-        ? Number((entryPrice - tpDist).toFixed(5))
-        : Number((entryPrice + tpDist).toFixed(5));
+        ? formatPricePrecision(entryPrice - tpDist)
+        : formatPricePrecision(entryPrice + tpDist);
 
       setTakeProfit(prev => prev === calculatedTp ? prev : calculatedTp);
     }
@@ -3782,34 +3783,34 @@ export function TradingTerminal({
       if (sig.atr && Number(sig.atr) > 0) {
         // Advanced ATR-based Stop Loss
         const atrNum = Number(sig.atr);
-        setTakeProfit(Number((sig.price - (atrNum * 2)).toFixed(5)));
-        setStopLoss(Number((sig.price + (atrNum * 2.5)).toFixed(5)));
+        setTakeProfit(formatPricePrecision(sig.price - (atrNum * 2)));
+        setStopLoss(formatPricePrecision(sig.price + (atrNum * 2.5)));
       } else if (sig.liqPrice && sig.liqPrice > sig.price) {
-        setTakeProfit(Number((sig.price * 0.9).toFixed(5)));
-        setStopLoss(Number((sig.liqPrice * 0.99).toFixed(5)));
+        setTakeProfit(formatPricePrecision(sig.price * 0.9));
+        setStopLoss(formatPricePrecision(sig.liqPrice * 0.99));
       } else {
-        setTakeProfit(Number((sig.price * 0.9).toFixed(5)));
+        setTakeProfit(formatPricePrecision(sig.price * 0.9));
         let lastPrice = sig.price;
         for (let i = 0; i < stepsCount; i++) {
           lastPrice = lastPrice * (1 + stepPercent / 100);
         }
-        setStopLoss(Number((lastPrice * 1.015).toFixed(5)));
+        setStopLoss(formatPricePrecision(lastPrice * 1.015));
       }
     } else {
       if (sig.atr && Number(sig.atr) > 0) {
         const atrNum = Number(sig.atr);
-        setTakeProfit(Number((sig.price + (atrNum * 2)).toFixed(5)));
-        setStopLoss(Number((sig.price - (atrNum * 2.5)).toFixed(5)));
+        setTakeProfit(formatPricePrecision(sig.price + (atrNum * 2)));
+        setStopLoss(formatPricePrecision(sig.price - (atrNum * 2.5)));
       } else if (sig.liqPrice && sig.liqPrice < sig.price) {
-        setTakeProfit(Number((sig.price * 1.1).toFixed(5)));
-        setStopLoss(Number((sig.liqPrice * 1.01).toFixed(5)));
+        setTakeProfit(formatPricePrecision(sig.price * 1.1));
+        setStopLoss(formatPricePrecision(sig.liqPrice * 1.01));
       } else {
-        setTakeProfit(Number((sig.price * 1.1).toFixed(5)));
+        setTakeProfit(formatPricePrecision(sig.price * 1.1));
         let lastPrice = sig.price;
         for (let i = 0; i < stepsCount; i++) {
           lastPrice = lastPrice * (1 - stepPercent / 100);
         }
-        setStopLoss(Number((lastPrice * 0.985).toFixed(5)));
+        setStopLoss(formatPricePrecision(lastPrice * 0.985));
       }
     }
 
@@ -3959,7 +3960,7 @@ export function TradingTerminal({
 
     try {
       const ladder = calculateLadder();
-      const gridOrders = ladder.slice(1).map(step => ({ price: step.price, amount: step.size, executed: false }));
+      const gridOrders = ladder.slice(1).map(step => ({ price: step.price, amount: Number(step.margin.toFixed(2)), executed: false }));
       
       const tpValToSend = takeProfit !== ''
         ? (calcTpMode === 'PERCENT' ? getCalcPriceFromPnlPct(Number(takeProfit), true) : Number(takeProfit))
@@ -3976,9 +3977,9 @@ export function TradingTerminal({
       const posSide = positionType.toUpperCase();
       const dir = posSide === 'SHORT' ? -1 : 1;
       if (entryPrice && entryPrice > 0) {
-        const tp1Price = Number((entryPrice * (1 + dir * 0.012)).toFixed(5));
-        const tp2Price = Number((entryPrice * (1 + dir * 0.025)).toFixed(5));
-        const tp3Price = tpValToSend || Number((entryPrice * (1 + dir * 0.045)).toFixed(5));
+        const tp1Price = formatPricePrecision(entryPrice * (1 + dir * 0.012));
+        const tp2Price = formatPricePrecision(entryPrice * (1 + dir * 0.025));
+        const tp3Price = tpValToSend || formatPricePrecision(entryPrice * (1 + dir * 0.045));
         manualTpStages = [
           { targetPrice: tp1Price, targetPercent: 1.2, closeRatio: 0.35, executed: false },
           { targetPrice: tp2Price, targetPercent: 2.5, closeRatio: 0.35, executed: false },
@@ -6825,7 +6826,7 @@ export function TradingTerminal({
                                     {coin.change24h >= 0 ? '+' : ''}{coin.change24h?.toFixed(2)}% (24ч)
                                   </span>
                                   <span className="text-[10px] text-zinc-500 font-mono">
-                                    Цена: <strong className="text-zinc-300 font-bold font-mono">${coin.price?.toFixed(4)}</strong>
+                                    Цена: <strong className="text-zinc-300 font-bold font-mono">${formatPriceStr(coin.price)}</strong>
                                   </span>
                                 </div>
 
@@ -6873,11 +6874,11 @@ export function TradingTerminal({
                                         </div>
                                         <div className="flex justify-between">
                                           <span className="text-zinc-500">Удаление от VWAP:</span>
-                                          <span>{coin.indicators?.vwap ? `$${coin.indicators.vwap.toFixed(4)}` : 'Н/Д'}</span>
+                                          <span>{coin.indicators?.vwap ? `$${formatPriceStr(coin.indicators.vwap)}` : 'Н/Д'}</span>
                                         </div>
                                         <div className="flex justify-between">
                                           <span className="text-zinc-500">1h EMA-200 уровень:</span>
-                                          <span>{coin.indicators?.ema200_1h ? `$${coin.indicators.ema200_1h.toFixed(4)}` : 'Н/Д'}</span>
+                                          <span>{coin.indicators?.ema200_1h ? `$${formatPriceStr(coin.indicators.ema200_1h)}` : 'Н/Д'}</span>
                                         </div>
                                         <div className="flex justify-between">
                                           <span className="text-zinc-500">Свип ликвидности:</span>
@@ -7354,7 +7355,7 @@ export function TradingTerminal({
         const netClosedPnl = totalGrossWins - totalGrossLosses;
         const computedProfitFactor = totalClosedTrades === 0 ? '---' : (totalGrossLosses > 0 ? (totalGrossWins / totalGrossLosses).toFixed(2) : (totalGrossWins > 0 ? '∞' : '1.00'));
 
-        // Recent 3 closed trades for micro-ticker
+        // Recent 4 closed trades for micro-ticker
         const lastClosedTrades = [...activeClosedTradesForPnl]
           .sort((a, b) => {
             const rawB = b.closeTime || b.closedAt || b.updatedAt || b.openTime || 0;
@@ -7363,7 +7364,7 @@ export function TradingTerminal({
             const numA = typeof rawA === 'number' ? rawA : Number(rawA) || 0;
             return numB - numA;
           })
-          .slice(0, 3);
+          .slice(0, 4);
 
         return (
           <div className="flex flex-col gap-6 animate-in fade-in duration-500 animate-slide-in">
@@ -7434,7 +7435,7 @@ export function TradingTerminal({
                                       "text-[9px] font-black font-mono",
                                       isGreen ? "text-emerald-400" : "text-rose-400"
                                     )}>
-                                      {isGreen ? '+' : ''}{(changePct * 100).toFixed(2)}%
+                                      {isGreen ? '+' : ''}{changePct.toFixed(2)}%
                                     </span>
                                   </div>
 
@@ -7871,7 +7872,7 @@ export function TradingTerminal({
                     </div>
                   </div>
 
-                  {/* Micro list of last 3 closed trades */}
+                  {/* Micro list of last 4 closed trades */}
                   <div className="space-y-1.5">
                     <span className="text-[7px] text-zinc-500 font-mono uppercase tracking-widest mb-1 block">ПОСЛЕДНИЕ ЗАКРЫТЫЕ ПОЗИЦИИ:</span>
                     {lastClosedTrades.length === 0 ? (
@@ -7883,6 +7884,8 @@ export function TradingTerminal({
                     ) : (
                       lastClosedTrades.map((t, idx) => {
                         const calculatedPct = t.pnlPercent ?? (t.entryPrice && t.closePrice ? (t.side === 'SHORT' ? ((t.entryPrice - t.closePrice) / t.entryPrice) * 100 * t.leverage : ((t.closePrice - t.entryPrice) / t.entryPrice) * 100 * t.leverage) : 0);
+                        const openTimestamp = t.openTime || t.createdAt;
+                        const closeTimestamp = t.closeTime || t.closedAt || t.updatedAt || t.history?.[t.history?.length - 1]?.time;
                         return (
                           <div 
                             key={`${t.id}-${idx}`}
@@ -7890,25 +7893,32 @@ export function TradingTerminal({
                               setChartSymbol({ symbol: t.symbol, exchange: t.exchange || 'weex' });
                               setTerminalVisible(true);
                             }}
-                            className="flex items-center justify-between p-2.5 bg-black/20 hover:bg-black/40 border border-white/[0.02] hover:border-white/[0.06] rounded-lg transition-all cursor-pointer group/row"
+                            className="flex items-center justify-between gap-2 py-1.5 px-2.5 bg-black/20 hover:bg-black/40 border border-white/[0.02] hover:border-white/[0.06] rounded-lg transition-all cursor-pointer group/row"
                             title="Открыть данный инструмент на графике"
                           >
-                            <div className="flex items-center gap-3">
-                              <span className="text-zinc-100 font-bold font-mono text-[10px] tracking-wide">
-                                {t.symbol}
-                              </span>
-                              
-                              <span className={cn(
-                                "text-[7.5px] font-black tracking-widest uppercase px-1.5 py-0.5 rounded",
-                                t.side === 'SHORT' ? "bg-rose-500/10 text-rose-400 border border-rose-500/10" : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/10"
-                              )}>
-                                {t.side}
-                              </span>
+                            <div className="flex flex-col gap-0.5 min-w-0">
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-zinc-100 font-bold font-mono text-[10px] tracking-wide truncate">
+                                  {t.symbol}
+                                </span>
+                                
+                                <span className={cn(
+                                  "text-[7.5px] font-black tracking-widest uppercase px-1.5 py-0.5 rounded shrink-0",
+                                  t.side === 'SHORT' ? "bg-rose-500/10 text-rose-400 border border-rose-500/10" : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/10"
+                                )}>
+                                  {t.side}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[7.5px] text-zinc-500 font-mono">
+                                <span>Откр: {formatTradeTime(openTimestamp)}</span>
+                                <span className="text-zinc-600">→</span>
+                                <span>Закр: {formatTradeTime(closeTimestamp)}</span>
+                              </div>
                             </div>
 
-                            <div className="flex items-center gap-4">
+                            <div className="flex items-center gap-3.5 shrink-0">
                               <span className="text-[8px] text-zinc-500 font-mono uppercase hidden sm:inline">
-                                IN: ${t.entryPrice?.toFixed(5)} → OUT: ${t.closePrice?.toFixed(5)}
+                                IN: ${formatPriceStr(t.entryPrice)} → OUT: ${formatPriceStr(t.closePrice)}
                               </span>
                               
                               <span className={cn(
@@ -8210,7 +8220,7 @@ export function TradingTerminal({
             const oiSub = isShort ? 'Толпа заходит в лонги на хаях (топливо для дампа)' : 'Шортисты набирают позиции (шорт-сквиз)';
             const l2Text = isShort ? `Аск 26.99% > Бид` : `Бид 28.45% > Аск`;
             const l2Sub = isShort ? 'Давление продавцов сверху' : 'Поддержка покупателей снизу';
-            const wallPrice = isShort ? (selectedSignal.price * 1.018).toFixed(5) : (selectedSignal.price * 0.982).toFixed(5);
+            const wallPrice = isShort ? formatPriceStr(selectedSignal.price * 1.018) : formatPriceStr(selectedSignal.price * 0.982);
             
             const signalAgeSec = Math.floor((now - new Date(selectedSignal.timestamp).getTime()) / 1000);
             const cacheTimeout = 40;
@@ -8690,8 +8700,8 @@ export function TradingTerminal({
                               <div className="space-y-1 font-mono text-[11px]">
                                  {(selectedSignal.spotDcaLadder || [
                                     { step: 1, price: selectedSignal.price, percentDip: 0, allocationPct: 30, label: 'Базовый Спот Влив (30%)' },
-                                    { step: 2, price: Number((selectedSignal.price * 0.965).toFixed(5)), percentDip: -3.5, allocationPct: 35, label: 'DCA Накопление -3.5% (35%)' },
-                                    { step: 3, price: Number((selectedSignal.price * 0.925).toFixed(5)), percentDip: -7.5, allocationPct: 35, label: 'Глубокое DCA Накопление -7.5% (35%)' }
+                                    { step: 2, price: formatPricePrecision(selectedSignal.price * 0.965), percentDip: -3.5, allocationPct: 35, label: 'DCA Накопление -3.5% (35%)' },
+                                    { step: 3, price: formatPricePrecision(selectedSignal.price * 0.925), percentDip: -7.5, allocationPct: 35, label: 'Глубокое DCA Накопление -7.5% (35%)' }
                                  ]).map((tier, idx) => (
                                     <div key={idx} className="flex justify-between items-center bg-zinc-900/60 px-2 py-1 rounded text-zinc-300">
                                        <span className="text-emerald-400">{tier.label}:</span>
@@ -8802,8 +8812,8 @@ export function TradingTerminal({
                         const atrVal = Number(selectedSignal.atr);
                         setCalcTpMode('PRICE');
                         setCalcSlMode('PRICE');
-                        setStopLoss(Number(((selectedSignal.price || 0) - (atrVal * 2 * targetSide)).toFixed(5)));
-                        setTakeProfit(Number(((selectedSignal.price || 0) + (atrVal * 3 * targetSide)).toFixed(5)));
+                        setStopLoss(formatPricePrecision((selectedSignal.price || 0) - (atrVal * 2 * targetSide)));
+                        setTakeProfit(formatPricePrecision((selectedSignal.price || 0) + (atrVal * 3 * targetSide)));
                      }} className="text-[10px] bg-zinc-800 px-1.5 py-0.5 rounded text-zinc-400 hover:text-yellow-400 transition-colors">
                         Авто ATR (SL: 2, TP: 3)
                      </button>
@@ -8843,7 +8853,7 @@ export function TradingTerminal({
                   {takeProfit !== '' && !isNaN(Number(takeProfit)) && (
                     <div className="mt-1 text-[8px] text-zinc-500 font-mono">
                       {calcTpMode === 'PERCENT' ? (
-                        <span>~ ${getCalcPriceFromPnlPct(Number(takeProfit), true).toFixed(5)}</span>
+                        <span>~ ${formatPriceStr(getCalcPriceFromPnlPct(Number(takeProfit), true))}</span>
                       ) : (
                         <span>~ +{getCalcPnlPctFromPrice(Number(takeProfit), true).toFixed(1)}% PnL</span>
                       )}
@@ -8882,7 +8892,7 @@ export function TradingTerminal({
                   {stopLoss !== '' && !isNaN(Number(stopLoss)) && (
                     <div className="mt-1 text-[8px] text-zinc-500 font-mono">
                       {calcSlMode === 'PERCENT' ? (
-                        <span>~ ${getCalcPriceFromPnlPct(Number(stopLoss), false).toFixed(5)}</span>
+                        <span>~ ${formatPriceStr(getCalcPriceFromPnlPct(Number(stopLoss), false))}</span>
                       ) : (
                         <span>~ -{getCalcPnlPctFromPrice(Number(stopLoss), false).toFixed(1)}% PnL</span>
                       )}

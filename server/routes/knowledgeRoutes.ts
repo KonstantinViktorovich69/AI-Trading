@@ -40,7 +40,7 @@ export function createKnowledgeRouter(ctx: KnowledgeRouterContext): Router {
     const kb = ctx.getKnowledgeBase();
     const learningInfo = {
       method: "SAR Peak Reversal & Volume Decay Analysis",
-      base: "Historical comparison of successful short-scalps (Pump Fading)",
+      base: "Historical comparison of successful bidirectional quantum scalps (SHORT & LONG on WEEX)",
       active_rules: kb.length,
       status: "Online",
       last_update: Date.now()

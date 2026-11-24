@@ -44,6 +44,12 @@ export function FineTuningPanel({ tradingMode, setTradingMode, onAddToast, onRef
   const [history, setHistory] = useState<any[]>([]);
   const [instructionsSanitized, setInstructionsSanitized] = useState(false);
   const [sanitizeReason, setSanitizeReason] = useState('');
+  const [aiStatus, setAiStatus] = useState<{
+    serverKeyConfigured: boolean;
+    cooldownActive: boolean;
+    cooldownRemainingSec?: number;
+    model?: string;
+  } | null>(null);
 
   // Fetch current settings on load
   const fetchSettings = async () => {
@@ -151,10 +157,32 @@ export function FineTuningPanel({ tradingMode, setTradingMode, onAddToast, onRef
     }
   };
 
+  const fetchAiHealth = async () => {
+    try {
+      const res = await fetch('/api/system/health');
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = await res.json();
+        if (data?.aiGateway) {
+          setAiStatus({
+            serverKeyConfigured: Boolean(data.aiGateway.serverKeyConfigured),
+            cooldownActive: Boolean(data.aiGateway.cooldownActive),
+            cooldownRemainingSec: Number(data.aiGateway.cooldownRemainingSec || 0),
+            model: data.aiGateway.model
+          });
+        }
+      }
+    } catch {
+      // ignore background health poll failures
+    }
+  };
+
   useEffect(() => {
     fetchSettings();
     fetchNews();
     fetchHistory();
+    fetchAiHealth();
+    const healthTimer = setInterval(fetchAiHealth, 30000);
+    return () => clearInterval(healthTimer);
   }, []);
 
   useEffect(() => {
@@ -300,13 +328,29 @@ export function FineTuningPanel({ tradingMode, setTradingMode, onAddToast, onRef
             <Sparkles className="w-5 h-5 text-indigo-400 animate-pulse" />
             <h1 className="text-xl font-sans font-black tracking-tight text-white uppercase">ИИ-Ревизор & Настройки Трейдинга</h1>
           </div>
-          <p className="text-xs text-zinc-400">Управляйте микронастройками шорт-скальпинга напрямую или поручите калибровку правил ИИ-Ревизору</p>
+          <p className="text-xs text-zinc-400">Управляйте микронастройками двунаправленного скальпинга (LONG &amp; SHORT) напрямую или поручите калибровку правил ИИ-Ревизору</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className="text-[9px] font-mono text-zinc-550 uppercase tracking-widest bg-zinc-900 px-2.5 py-1 rounded-md border border-white/[0.03]">СТАТУС ИИ</span>
-          <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-black text-emerald-400 font-mono tracking-widest uppercase animate-pulse">
-            <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full"></span> АКТИВЕН & НА СВЯЗИ
+          <span className="text-[9px] font-mono text-zinc-550 uppercase tracking-widest bg-zinc-900 px-2.5 py-1 rounded-md border border-white/[0.03]">
+            СТАТУС ИИ{aiStatus?.model ? ` · ${aiStatus.model}` : ''}
           </span>
+          {!aiStatus ? (
+            <span className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-zinc-800/80 border border-white/[0.06] text-[9px] font-black text-zinc-400 font-mono tracking-widest uppercase">
+              <span className="w-1.5 h-1.5 bg-zinc-400 rounded-full"></span> ПРОВЕРКА...
+            </span>
+          ) : aiStatus.cooldownActive ? (
+            <span className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-[9px] font-black text-amber-300 font-mono tracking-widest uppercase">
+              <span className="w-1.5 h-1.5 bg-amber-400 rounded-full"></span> ПАУЗА ИИ ({aiStatus.cooldownRemainingSec || 0}С)
+            </span>
+          ) : !aiStatus.serverKeyConfigured ? (
+            <span className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-[9px] font-black text-amber-300 font-mono tracking-widest uppercase">
+              <span className="w-1.5 h-1.5 bg-amber-400 rounded-full"></span> FALLBACK (БЕЗ API-КЛЮЧА)
+            </span>
+          ) : (
+            <span className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-black text-emerald-400 font-mono tracking-widest uppercase animate-pulse">
+              <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full"></span> АКТИВЕН &amp; НА СВЯЗИ
+            </span>
+          )}
         </div>
       </div>
 

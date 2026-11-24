@@ -1,4 +1,5 @@
 import type { SignalData, TradingMode } from '../types/trading.ts';
+import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 
 export interface PatternAnalysisResult {
   patternName: string;
@@ -61,7 +62,7 @@ export function analyzeShortScalpPatterns(
       isShortSetup: true,
       signalType: 'SHORT',
       scoreBonus: 40,
-      reason: `Отказ от хая (фитиль ${(wickRatio * 100).toFixed(0)}%), уход ниже VWAP ($${vwap.toFixed(4)}) и медвежий SAR`
+      reason: `Отказ от хая (фитиль ${(wickRatio * 100).toFixed(0)}%), уход ниже VWAP ($${formatPriceStr(vwap)}) и медвежий SAR`
     };
   }
 
@@ -83,7 +84,7 @@ export function analyzeShortScalpPatterns(
       isShortSetup: true,
       signalType: 'SHORT',
       scoreBonus: 30,
-      reason: `Удержание ниже VWAP ($${vwap.toFixed(4)}) с медвежьим SAR и подтверждением отбоя`
+      reason: `Удержание ниже VWAP ($${formatPriceStr(vwap)}) с медвежьим SAR и подтверждением отбоя`
     };
   }
 
@@ -140,7 +141,7 @@ export function analyzeLongScalpPatterns(
       patternName: 'Liquidity Sweep Low (Снятие ликвидности снизу)',
       signalType: 'LONG',
       scoreBonus: 40,
-      reason: `Отказ от лоя (фитиль ${(wickRatio * 100).toFixed(0)}%), возврат выше VWAP ($${vwap.toFixed(4)}) и бычий SAR`
+      reason: `Отказ от лоя (фитиль ${(wickRatio * 100).toFixed(0)}%), возврат выше VWAP ($${formatPriceStr(vwap)}) и бычий SAR`
     };
   }
 
@@ -160,7 +161,7 @@ export function analyzeLongScalpPatterns(
       patternName: 'Support Bounce Above VWAP (Отскок от поддержки)',
       signalType: 'LONG',
       scoreBonus: 30,
-      reason: `Удержание выше VWAP ($${vwap.toFixed(4)}) с бычьим SAR и подтверждением откупа`
+      reason: `Удержание выше VWAP ($${formatPriceStr(vwap)}) с бычьим SAR и подтверждением откупа`
     };
   }
 
@@ -200,9 +201,9 @@ export function analyzeSpotAccumulationPatterns(
 
   // Helper to construct Spot DCA Buy Ladder (3 tiers: Market Entry 30%, -3.5% Dip 35%, -7.5% Deep Support 35%)
   const makeSpotLadder = (p: number) => [
-    { step: 1, price: Number(p.toFixed(5)), percentDip: 0, allocationPct: 30, label: 'Базовый Спот Влив (30%)' },
-    { step: 2, price: Number((p * 0.965).toFixed(5)), percentDip: -3.5, allocationPct: 35, label: 'DCA Накопление -3.5% (35%)' },
-    { step: 3, price: Number((p * 0.925).toFixed(5)), percentDip: -7.5, allocationPct: 35, label: 'Глубокое DCA Накопление -7.5% (35%)' }
+    { step: 1, price: formatPricePrecision(p), percentDip: 0, allocationPct: 30, label: 'Базовый Спот Влив (30%)' },
+    { step: 2, price: formatPricePrecision(p * 0.965), percentDip: -3.5, allocationPct: 35, label: 'DCA Накопление -3.5% (35%)' },
+    { step: 3, price: formatPricePrecision(p * 0.925), percentDip: -7.5, allocationPct: 35, label: 'Глубокое DCA Накопление -7.5% (35%)' }
   ];
 
   // 1. Откуп дипа / Перепроданность (Spot Oversold Dip Recovery)
@@ -224,7 +225,7 @@ export function analyzeSpotAccumulationPatterns(
       isSpotBuySetup: true,
       signalType: 'LONG',
       scoreBonus: 35,
-      reason: `Закрепление выше VWAP ($${vwap.toFixed(4)}), бычий SAR/RSI (${rsi.toFixed(0)}), поджатие объемов`,
+      reason: `Закрепление выше VWAP ($${formatPriceStr(vwap)}), бычий SAR/RSI (${rsi.toFixed(0)}), поджатие объемов`,
       spotDcaLadder: makeSpotLadder(price)
     };
   }
@@ -422,53 +423,6 @@ export function isPatternBlacklisted(patternName: string): { blacklisted: boolea
 
 export function getBlacklistedPatterns(): Record<string, BlacklistedPatternInfo> {
   return { ...blacklistedPatternsMap };
-}
-
-/**
- * Единый маршрутизатор сигналов в зависимости от marketType и режимов (FUTURES / SPOT / COMBINED)
- */
-export function evaluateSignalByMarketType(
-  marketType: 'FUTURES' | 'SPOT',
-  tradingMode: TradingMode,
-  price: number,
-  high: number,
-  low: number,
-  open: number,
-  vwap: number,
-  sar: number,
-  rsi: number,
-  change24h: number,
-  volume24h: number,
-  avgVolume: number
-): PatternAnalysisResult {
-  // Проверка соответствия режиму
-  if (tradingMode === 'FUTURES' && marketType !== 'FUTURES') {
-    return { patternName: 'NEUTRAL', signalType: 'NEUTRAL', scoreBonus: 0, reason: 'Пропущено: Включен режим только Фьючерсы' };
-  }
-  if (tradingMode === 'SPOT' && marketType !== 'SPOT') {
-    return { patternName: 'NEUTRAL', signalType: 'NEUTRAL', scoreBonus: 0, reason: 'Пропущено: Включен режим только Спот' };
-  }
-
-  let result: PatternAnalysisResult;
-  if (marketType === 'SPOT') {
-    result = analyzeSpotAccumulationPatterns(price, high, low, open, vwap, sar, rsi, change24h, volume24h, avgVolume);
-  } else {
-    result = analyzeShortScalpPatterns(price, high, low, open, vwap, sar, change24h, volume24h, avgVolume);
-  }
-
-  if (result.patternName && result.patternName !== 'NEUTRAL') {
-    const check = isPatternBlacklisted(result.patternName);
-    if (check.blacklisted) {
-      return {
-        patternName: 'NEUTRAL',
-        signalType: 'NEUTRAL',
-        scoreBonus: 0,
-        reason: `Пропущено [ПАТТЕРН В ЧЕРНОМ СПИСКЕ]: ${result.patternName} (${check.reason})`
-      };
-    }
-  }
-
-  return result;
 }
 
 

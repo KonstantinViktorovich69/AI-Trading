@@ -3,6 +3,7 @@
  * Чистые расчетные функции для Optimal Trade Entry (OTE).
  * Модуль изолирован, не содержит побочных эффектов, сетевых вызовов или работы с БД.
  */
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 /**
  * Нижний коэффициент коррекции по Фибоначчи для зоны OTE (50% отката импульса).
@@ -51,9 +52,7 @@ export interface OteEntryZoneResult {
  */
 function formatAdaptivePrice(p: number): number {
   if (!isFinite(p) || p <= 0) return 0;
-  if (p < 0.0001) return Number(p.toPrecision(6));
-  if (p < 1) return Number(p.toFixed(6));
-  return Number(p.toFixed(5));
+  return formatPricePrecision(p);
 }
 
 export function calculateOteEntryZone(params: {

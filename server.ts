@@ -23,11 +23,9 @@ import { getSettingsOptimizerPrompt } from './server/prompts/settingsOptimizer.t
 import { getRetrospectivePrompt } from './server/prompts/retrospective.ts';
 import { getSentinelShieldPrompt } from './server/prompts/sentinelShield.ts';
 import { atomicWriteJson, validateDbIntegrity, getAtomicStoreRevision, dbAtomicStore, settingsAtomicStore } from './server/atomicDbSaver.ts';
-import { calculateExecutionPriceWithSlippage, calculateTradingFee, calculateNetPnl } from './server/slippageFeeSimulator.ts';
-import { withRateLimitRetry } from './server/rateLimiter.ts';
 import { isPostgresConfigured, syncTradesToPg, syncKnowledgeToPg, loadAllFromPg } from './server/postgresDb.ts';
 import { validatePaperTradeInput } from './server/tradeInputValidator.ts';
-import { evaluateSignalByMarketType, analyzeSpotAccumulationPatterns, updatePatternBlacklistFromStats, getBlacklistedPatterns } from './server/services/signalEngine.ts';
+import { analyzeSpotAccumulationPatterns, updatePatternBlacklistFromStats, getBlacklistedPatterns } from './server/services/signalEngine.ts';
 import { validateApiKey, getAuthMode, authMiddleware } from './server/middleware/auth.ts';
 import { evaluateStrategySignal, evaluateEntryDecision, getApprovedExecutionSide } from './server/services/strategyEngine.ts';
 import { createAiFallbackDecision, evaluateCommitteeConsensus, type AgentDecisionEnvelope } from './server/services/agentEngine.ts';
@@ -37,14 +35,13 @@ import { inferCloseReasonCode, inferDataOrigin, inferDecisionSource } from './se
 import { executeMainVirtualAutoEntry, executeMainRealAutoEntry, executeWorkerRealAutoEntry, executeWorkerVirtualAutoEntry } from './server/services/productionAutoEntryHandlers.ts';
 import { createAutopilotTradeIntentFromScanner } from './server/services/autopilotIntentFactory.ts';
 import { type AutoEntryExecutionPort } from './server/services/autoEntryService.ts';
-import { executePaperTradeOpenTransaction, executePaperTradeCloseTransaction } from './server/services/paperTradeTransaction.ts';
+import { executePaperTradeOpenTransaction, executePaperTradeCloseTransaction, executePaperTradeDcaTransaction } from './server/services/paperTradeTransaction.ts';
 import { cleanAndExtractJson, healJsonQuotesAndNewlines, repairJsonText, safeJsonParse } from './server/utils/jsonRepair.ts';
 import { logStructured, queryStructuredLogs } from './server/utils/logger.ts';
 import { sendTelegramMessage as serviceSendTelegramMessage, sendFormattedTelegramSignal as serviceSendFormattedTelegramSignal, getChartImageHtml, fetchTelegramChatId, sendTelegramTestMessage } from './server/services/telegramService.ts';
 import { createTelegramBotService } from './server/services/telegramBotService.ts';
 import { WEEX_HEADERS as serviceWEEX_HEADERS, getCcxtClient as engineGetCcxtClient, getCcxtClientConstructionCount as engineGetCcxtClientConstructionCount, getAllConfiguredExchangeAccounts as engineGetAllConfiguredExchangeAccounts, executeWithRetry as engineExecuteWithRetry, cancelAllOrdersAndTriggers as engineCancelAllOrdersAndTriggers, executeRealOpenOnExchange as engineExecuteRealOpenOnExchange, setRealTradeSlTpOnExchange as engineSetRealTradeSlTpOnExchange, executeRealPartialCloseOnExchange as engineExecuteRealPartialCloseOnExchange, executeRealCloseOnExchange as engineExecuteRealCloseOnExchange, type RealTradeEngineDependencies } from './server/services/realTradeEngine.ts';
-import { calculateRSI as serviceCalculateRSI, calculateBollingerBands as serviceCalculateBollingerBands, calculateParabolicSAR as serviceCalculateParabolicSAR, calculateKDJ as serviceCalculateKDJ, calculateVWAP as serviceCalculateVWAP, detectTradingPatterns as serviceDetectTradingPatterns } from './server/services/patternScannerService.ts';
-import { createKnowledgeRule as serviceCreateKnowledgeRule, toggleRuleArchive as serviceToggleRuleArchive, unarchiveAllRules as serviceUnarchiveAllRules, rebalanceKnowledgeRules as serviceRebalanceKnowledgeRules, smartAuditKnowledge as serviceSmartAuditKnowledge, formatKnowledgeBaseForPrompt as serviceFormatKnowledgeBaseForPrompt, type KnowledgeRule as ServiceKnowledgeRule } from './server/services/knowledgeService.ts';
+import { calculateRSI as serviceCalculateRSI, calculateBollingerBands as serviceCalculateBollingerBands, calculateParabolicSAR as serviceCalculateParabolicSAR, calculateKDJ as serviceCalculateKDJ, calculateVWAP as serviceCalculateVWAP } from './server/services/patternScannerService.ts';
 import { createPaperTradeRouter } from './server/routes/paperTradeRoutes.ts';
 import { createKnowledgeRouter, type KnowledgeRouterContext } from './server/routes/knowledgeRoutes.ts';
 import { createSettingsRouter, type SettingsRouterContext } from './server/routes/settingsRoutes.ts';
@@ -449,7 +446,6 @@ const exchangeWsManager = marketDataHubService.getExchangeWsManager();
 // ==========================================
 
 // 1. Измеритель задержки цикла событий (High-Resolution Event Loop Lag Monitor)
-let serverEventLoopLagMs = 0;
 function getEventLoopLagMs(): number {
   return systemMetricsCollector.getEventLoopLagMs();
 }
@@ -699,7 +695,9 @@ const tradeManagerService = new TradeManagerService({
   setStartOfWeekBalance: (val: number) => { startOfWeekBalance = val; },
   getIsCircuitBreakerActive: () => isCircuitBreakerActive,
   setIsCircuitBreakerActive: (val: boolean) => { isCircuitBreakerActive = val; },
-  getApiHealth: () => apiHealth
+  getApiHealth: () => apiHealth,
+  commitPaperCloseTx: (params) => executePaperTradeCloseTransaction(dbAtomicStore, params),
+  commitPaperDcaTx: (params) => executePaperTradeDcaTransaction(dbAtomicStore, params)
 }, {
   virtualBalance,
   startOfDayBalance,
@@ -966,6 +964,7 @@ const retrospectiveEngine = createRetrospectiveEngine({
   safeJsonParse,
   cleanSymbol,
   runNewAIPerformanceOptimizationCircuit,
+  onRetrainModel: () => retrainModel(),
   streamEmitter,
   isMainThread
 });
@@ -1284,7 +1283,9 @@ const autopilotEngineService = new AutopilotEngineService({
   getAtomicStoreRevision: () => getAtomicStoreRevision(),
   getWallAdjustedTp: (symbol: string, isSell: boolean, entry: number, target: number) => getWallAdjustedTp(symbol, isSell, entry, target),
   calculateConfidenceProbability: (symbol: string, currentPrice: number, volume: number, side?: 'LONG' | 'SHORT') => calculateConfidenceProbability(symbol, currentPrice, volume, side),
-  getApiHealth: () => apiHealth
+  getApiHealth: () => apiHealth,
+  commitPaperCloseTx: (params) => executePaperTradeCloseTransaction(dbAtomicStore, params),
+  commitPaperDcaTx: (params) => executePaperTradeDcaTransaction(dbAtomicStore, params)
 });
 
 async function runAutopilotAndVirtualTradeEntry() {
@@ -1484,6 +1485,10 @@ const streamContext: StreamRouterContext = {
   getSocialSentiment: () => GLOBAL_SOCIAL_SENTIMENT,
   getVirtualTrades: () => virtualTrades,
   getVirtualBalance: () => virtualBalance,
+  setVirtualBalance: (bal: number) => { virtualBalance = bal; },
+  saveBalanceDB: () => saveBalanceDB(),
+  saveTradeDB: (trade: any) => saveTradeDB(trade),
+  commitPaperOpenTx: (params: any) => executePaperTradeOpenTransaction(dbAtomicStore, params),
   getProlivPeaks: () => prolivPeaks,
   getAgentExchangeLogs: () => agentExchangeLogs,
   getCachedDB: () => getCachedDB(),
@@ -1621,7 +1626,10 @@ const paperTradeContext = {
   getAiKnowledgeBase: () => aiKnowledgeBase,
   saveKnowledgeDB: (rule: any) => saveKnowledgeDB(rule),
   getGlobalTrueOhlcv: () => GLOBAL_TRUE_OHLCV,
-  getApiHealth: () => apiHealth
+  getApiHealth: () => apiHealth,
+  commitPaperOpenTx: (params: any) => executePaperTradeOpenTransaction(dbAtomicStore, params),
+  commitPaperDcaTx: (params: any) => executePaperTradeDcaTransaction(dbAtomicStore, params),
+  commitPaperCloseTx: (params: any) => executePaperTradeCloseTransaction(dbAtomicStore, params)
 };
 
 const knowledgeContext: KnowledgeRouterContext = {
@@ -1694,7 +1702,7 @@ const systemContext: SystemRouterContext = {
     return false;
   },
   getDatabaseRevision: () => (typeof getAtomicStoreRevision === 'function' ? getAtomicStoreRevision() : 0),
-  getEventLoopLagMs: () => (typeof serverEventLoopLagMs !== 'undefined' ? serverEventLoopLagMs : 0),
+  getEventLoopLagMs: () => getEventLoopLagMs(),
   getWatchdogStatus: () => exchangeWsManager.getWatchdogStatus(),
   getServerStartTime: () => ((globalThis as any).SERVER_START_TIME || Date.now()),
   getLatencyInfo: () => {
@@ -1731,6 +1739,7 @@ const timeMachineContext: TimeMachineRouterContext = {
   getVirtualTrades: () => virtualTrades,
   getGlobalTrueOhlcv: () => GLOBAL_TRUE_OHLCV,
   getGlobalRawOHLCV: () => GLOBAL_RAW_OHLCV,
+  getCcxtExchanges: () => ccxtExchanges,
   getGlobalSettings: () => globalSettings,
   getAiKnowledgeBase: () => aiKnowledgeBase,
   saveKnowledgeDB: (rule: any, immediate?: boolean) => saveKnowledgeDB(rule, immediate),

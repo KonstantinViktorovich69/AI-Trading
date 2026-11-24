@@ -185,6 +185,58 @@ describe('marketSignalScanner', () => {
       expect(cachedSignals.data[0].signal).toBe('NEUTRAL');
       expect(cachedSignals.data[0].matchedPattern).toBe('None');
     });
+
+    it('allows valid unblocked directional setups to pass RANGING_FLAT consensus instead of failing on neutral HOLD dilution', async () => {
+      let rangeCached: any = null;
+      await executeUpdateSignalsCache({
+        getGlobalTrueOHLCV: () => ({
+          'BTCUSDT': {
+            sar: 65000,
+            vwap: 65000,
+            rsi1h: 50,
+            bb1h: 'INSIDE',
+            psarStatus1m: 'BULLISH',
+            wicks: { topPct: 0.1, bottomPct: 0.1, bodySize: 10 },
+            volumeSpike: 1.0
+          },
+          'SOLUSDT': {
+            sar: 155,
+            vwap: 152,
+            rsi1h: 76,
+            bb1h: 'OVERBOUGHT',
+            psarStatus1m: 'BEARISH',
+            isSarBearishFlipped1m: true,
+            wicks: { topPct: 0.15, bottomPct: 0.05, bodySize: 5 },
+            volumeSpike: 2.2,
+            isLiquiditySweep: false
+          }
+        }),
+        getGlobalCcxtTickers: () => ({
+          weex: {
+            'BTC/USDT': { last: 65000, percentage: 0.3, high: 65200, low: 64800, quoteVolume: 5000000 },
+            'SOL/USDT': { last: 150, percentage: 4.5, high: 154, low: 142, quoteVolume: 2000000 }
+          }
+        }),
+        getGlobalSettings: () => ({
+          isEma200FilterEnabled: true,
+          isFvgAboveFilterEnabled: true,
+          isFvgSupportBelowFilterEnabled: true,
+          isLiquiditySweepFilterEnabled: false,
+          isLateShortFilterEnabled: true
+        }),
+        setCachedSignals: (obj) => { rangeCached = obj; },
+        emitSignalsUpdated: vi.fn(),
+        isMainThread: false
+      });
+
+      expect(rangeCached?.marketRegime).toBe('RANGING_FLAT');
+      const solSignal = rangeCached?.data?.find((s: any) => s.symbol === 'SOL/USDT');
+      expect(solSignal).toBeDefined();
+      expect(solSignal.signal).toBe('SHORT');
+      expect(solSignal.decisionTrace?.requiredScore).toBe(79);
+      expect(solSignal.decisionTrace?.consensusScore).toBeGreaterThanOrEqual(79);
+      expect(solSignal.decisionTrace?.passedConsensus).toBe(true);
+    });
   });
 
   describe('evaluateScannerPatternPure parity', () => {

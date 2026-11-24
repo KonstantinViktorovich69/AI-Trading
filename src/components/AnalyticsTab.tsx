@@ -323,7 +323,7 @@ export function AnalyticsTab({ trades, onRefresh, onExport, isLoading, uiStatsRe
               className="mt-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
             >
               <Filter className="w-3.5 h-3.5" />
-              Показать все сделки ({trades.filter(t => t.status === 'CLOSED').length || 123})
+              Показать все сделки ({trades.filter(t => t.status === 'CLOSED').length})
             </button>
           )}
         </div>

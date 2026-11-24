@@ -501,7 +501,7 @@ export function SignalAnalyticsDashboard({ onRefresh, trades }: SignalAnalyticsD
             onClick={() => setActiveOriginFilter('ALL')}
             className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded-lg font-bold shrink-0 transition-colors"
           >
-            Показать все (123+)
+            Показать все сделки
           </button>
         </div>
       )}

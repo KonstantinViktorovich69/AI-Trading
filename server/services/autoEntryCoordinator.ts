@@ -64,7 +64,7 @@ export interface CoordinatorRunParams {
   virtualBalance?: number;
   targetIsAutoLearning?: boolean;
   customCorrelationContext?: Partial<DecisionCorrelationContext>;
-  sourcePath?: 'MAIN_VIRTUAL' | 'WORKER_VIRTUAL' | 'MAIN_REAL_STUB' | 'WORKER_REAL_STUB';
+  sourcePath?: 'MAIN_VIRTUAL' | 'WORKER_VIRTUAL' | 'MAIN_REAL' | 'WORKER_REAL' | 'MAIN_REAL_STUB' | 'WORKER_REAL_STUB';
   features?: number[];
 }
 

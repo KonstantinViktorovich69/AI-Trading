@@ -22,9 +22,17 @@ export interface PaperTradeCloseParams {
   historyEntry?: any;
 }
 
+export interface PaperTradeDcaParams {
+  tradeId: string;
+  dcaAmount: number;
+  updatedTradeFields?: Record<string, any>;
+  historyEntry?: any;
+  correlationId?: string;
+}
+
 export interface PaperTradeTxResult {
   success: boolean;
-  type: 'OPEN' | 'PARTIAL_CLOSE' | 'FULL_CLOSE';
+  type: 'OPEN' | 'PARTIAL_CLOSE' | 'FULL_CLOSE' | 'DCA_ADD';
   tradeId: string;
   previousBalance: number;
   newBalance: number;
@@ -40,7 +48,7 @@ export interface PaperLedgerRecord {
   entryIntentId?: string;
   closeEventId?: string;
   correlationId: string;
-  type: 'RESERVE_OPEN' | 'PARTIAL_CLOSE' | 'FULL_CLOSE';
+  type: 'RESERVE_OPEN' | 'PARTIAL_CLOSE' | 'FULL_CLOSE' | 'DCA_ADD';
   margin: number;
   pnl: number;
   balanceBefore: number;
@@ -116,7 +124,7 @@ export async function executePaperTradeOpenTransaction(
 
     const tradeAmount = Number(trade?.amount || margin);
     const tradeLeverage = Math.max(1, Number(trade?.leverage || 1));
-    const effectiveMargin = Number((margin || (tradeAmount / tradeLeverage)).toFixed(2));
+    const effectiveMargin = Number((margin || tradeAmount).toFixed(2));
 
     const committedTrade = {
       ...trade,
@@ -304,7 +312,7 @@ export async function executePaperTradeCloseTransaction(
       return { kind: 'ABORT', result: notFoundResult };
     }
 
-    const tradeMargin = existingTrade?.margin || existingTrade?.initialMargin || (existingTrade?.amount ? existingTrade.amount / (existingTrade.leverage || 1) : 0);
+    const tradeMargin = existingTrade?.margin ?? existingTrade?.initialMargin ?? existingTrade?.amount ?? 0;
     const releasedMargin = Number((tradeMargin * Math.min(1.0, Math.max(0, closeRatio))).toFixed(2));
     const nextBalance = Number((currentBalance + releasedMargin + pnl).toFixed(2));
     const revision = (state.stateRevision || store.getRevision()) + 1;
@@ -405,3 +413,111 @@ export async function executePaperTradeCloseTransaction(
 
   return finalResult;
 }
+
+/**
+ * Atomically executes a DCA margin addition on an open paper trade.
+ */
+export async function executePaperTradeDcaTransaction(
+  store: AtomicStateStore,
+  params: PaperTradeDcaParams
+): Promise<PaperTradeTxResult> {
+  const { tradeId, dcaAmount, updatedTradeFields = {}, historyEntry, correlationId = '' } = params;
+  const normalizedDca = Number(dcaAmount);
+  if (!tradeId || !Number.isFinite(normalizedDca) || normalizedDca <= 0) {
+    return {
+      success: false,
+      type: 'DCA_ADD',
+      tradeId: tradeId || '',
+      previousBalance: 0,
+      newBalance: 0,
+      stateRevision: store.getRevision(),
+      error: 'INVALID_DCA_PARAMS'
+    };
+  }
+
+  const { outcome, commitResult } = await store.runTransaction<PaperTradeTxResult>((state: any) => {
+    if (!state) state = {};
+    if (!state.settings) state.settings = {};
+    if (!state.settings.main) state.settings.main = {};
+    if (!Array.isArray(state.trades)) state.trades = [];
+    if (!Array.isArray(state.paperLedger)) state.paperLedger = [];
+
+    const currentBalance = typeof state.settings.main.virtualBalance === 'number'
+      ? state.settings.main.virtualBalance
+      : (typeof state.virtualBalance === 'number' ? state.virtualBalance : 1000);
+
+    if (currentBalance < normalizedDca) {
+      return {
+        kind: 'ABORT',
+        result: {
+          success: false,
+          type: 'DCA_ADD',
+          tradeId,
+          previousBalance: currentBalance,
+          newBalance: currentBalance,
+          stateRevision: state.stateRevision || store.getRevision(),
+          error: `INSUFFICIENT_VIRTUAL_BALANCE: Available ${currentBalance.toFixed(2)} < required DCA ${normalizedDca.toFixed(2)}`
+        }
+      };
+    }
+
+    const nextBalance = Number((currentBalance - normalizedDca).toFixed(2));
+    const revision = (state.stateRevision || store.getRevision()) + 1;
+    const now = Date.now();
+
+    state.settings.main.virtualBalance = nextBalance;
+    state.virtualBalance = nextBalance;
+
+    const tradeIdx = state.trades.findIndex((t: any) => t.id === tradeId);
+    let updatedTrade = null;
+    if (tradeIdx !== -1) {
+      const prev = state.trades[tradeIdx];
+      const nextHistory = Array.isArray(prev.history) ? [...prev.history] : [];
+      if (historyEntry) nextHistory.push(historyEntry);
+      updatedTrade = {
+        ...prev,
+        ...updatedTradeFields,
+        history: updatedTradeFields.history || nextHistory,
+        stateRevision: revision
+      };
+      state.trades[tradeIdx] = updatedTrade;
+    }
+
+    state.paperLedger.push({
+      tradeId,
+      correlationId: correlationId || updatedTrade?.correlationId || '',
+      type: 'DCA_ADD',
+      margin: Number(normalizedDca.toFixed(2)),
+      pnl: 0,
+      balanceBefore: currentBalance,
+      balanceAfter: nextBalance,
+      stateRevision: revision,
+      timestamp: now
+    } as PaperLedgerRecord);
+
+    return {
+      kind: 'COMMIT',
+      state,
+      result: {
+        success: true,
+        type: 'DCA_ADD',
+        tradeId,
+        previousBalance: currentBalance,
+        newBalance: nextBalance,
+        stateRevision: revision,
+        trade: updatedTrade
+      }
+    };
+  });
+
+  const finalResult = outcome.result;
+  if (outcome.kind === 'COMMIT') {
+    finalResult.durableCommitResult = commitResult;
+    if (!commitResult?.success) {
+      finalResult.success = false;
+      finalResult.error = commitResult?.error || 'DURABLE_COMMIT_FAILED';
+    }
+  }
+  return finalResult;
+}
+

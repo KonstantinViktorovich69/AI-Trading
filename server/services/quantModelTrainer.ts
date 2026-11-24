@@ -337,7 +337,7 @@ export async function trainQuantModel(context: QuantModelTrainerContext): Promis
     }
     
     // KILLER FEATURE 4: Knowledge Base Auto-Sync (Autonomous Multivariable Rule Generation)
-    // If we have enough profitable trades with valid non-zero features, synthesize diverse rules based on traits
+    // If we have enough profitable trades with valid non-zero features, synthesize bidirectional rules based on traits
     const profitableTrades = closedTrades.filter(t =>
       (t as any).outcome === 1 &&
       Array.isArray((t as any).features) &&
@@ -345,52 +345,81 @@ export async function trainQuantModel(context: QuantModelTrainerContext): Promis
     );
     const aiKnowledgeBase = context.getAiKnowledgeBase();
     if (profitableTrades.length >= 15) {
-      // 1. Analyze RSI feature: index 1 (rsi-50)
-      const avgRsi = profitableTrades.reduce((acc, t) => acc + ((t as any).features?.[1] + 50 || 0), 0) / profitableTrades.length;
-      if (avgRsi > 70) {
-        const ruleId = `auto_rsi_${Date.now()}`;
-        const ruleText = `Автоматическое правило ИИ: Шорт-позиции наиболее эффективны при RSI > ${avgRsi.toFixed(1)} на 15м ТФ. Сила сигнала подтверждена статистикой (${profitableTrades.length} прибыльных сделок).`;
-        const newRule = { 
-          id: ruleId, agent: 'SCANNER' as any, text: ruleText,
-          filterIndicator: 'rsi', filterCondition: 'gt', filterValue: Number(avgRsi.toFixed(1)), filterAction: 'bonus',
-          impact: 12, successRate: 0.88, usageCount: profitableTrades.length
-        };
-        // Avoid duplicate/similar indicator rules
-        if (!aiKnowledgeBase.find(r => r.filterIndicator === 'rsi' && Math.abs((r.filterValue || 0) - avgRsi) < 2)) {
-          aiKnowledgeBase.push(newRule);
-          context.saveKnowledgeDB(newRule).catch(() => {});
-          console.log(`[MODEL SYNTHESIZER] Autonomous RSI rule generated: ${ruleText}`);
+      const profitableShort = profitableTrades.filter(t => t.side !== 'LONG');
+      const profitableLong = profitableTrades.filter(t => t.side === 'LONG');
+
+      // 1a. Analyze SHORT RSI feature: index 1 (rsi - 50)
+      if (profitableShort.length >= 10) {
+        const avgRsiShort = profitableShort.reduce((acc, t) => acc + (((t as any).features?.[1] ?? 0) + 50), 0) / profitableShort.length;
+        if (avgRsiShort > 70) {
+          const ruleId = `auto_rsi_short_${Date.now()}`;
+          const ruleText = `Автоматическое правило ИИ (SHORT): Шорт-позиции наиболее эффективны при RSI > ${avgRsiShort.toFixed(1)} на 15м ТФ. Подтверждено статистикой (${profitableShort.length} прибыльных сделок).`;
+          const newRule = {
+            id: ruleId, agent: 'SCANNER' as any, text: ruleText,
+            filterIndicator: 'rsi', filterCondition: 'gt', filterValue: Number(avgRsiShort.toFixed(1)), filterAction: 'bonus',
+            impact: 12, successRate: 0.88, usageCount: profitableShort.length
+          };
+          if (!aiKnowledgeBase.find(r => r.filterIndicator === 'rsi' && r.filterCondition === 'gt' && Math.abs((r.filterValue || 0) - avgRsiShort) < 2)) {
+            aiKnowledgeBase.push(newRule);
+            context.saveKnowledgeDB(newRule).catch(() => {});
+            console.log(`[MODEL SYNTHESIZER] Autonomous SHORT RSI rule generated: ${ruleText}`);
+          }
+        }
+      }
+
+      // 1b. Analyze LONG RSI feature: index 1 (50 - rsi for v2 LONG)
+      if (profitableLong.length >= 10) {
+        const avgRsiLong = profitableLong.reduce((acc, t) => {
+          const f1 = (t as any).features?.[1] ?? 0;
+          const rawRsi = (t as any).featuresVersion === 2 ? (50 - f1) : (50 + f1);
+          return acc + rawRsi;
+        }, 0) / profitableLong.length;
+        if (avgRsiLong < 35) {
+          const ruleId = `auto_rsi_long_${Date.now()}`;
+          const ruleText = `Автоматическое правило ИИ (LONG): Лонг-позиции наиболее эффективны при RSI < ${avgRsiLong.toFixed(1)} на 15м ТФ. Подтверждено статистикой (${profitableLong.length} прибыльных сделок).`;
+          const newRule = {
+            id: ruleId, agent: 'LONG_SCANNER' as any, text: ruleText,
+            filterIndicator: 'rsi', filterCondition: 'lt', filterValue: Number(avgRsiLong.toFixed(1)), filterAction: 'bonus',
+            impact: 12, successRate: 0.88, usageCount: profitableLong.length
+          };
+          if (!aiKnowledgeBase.find(r => r.filterIndicator === 'rsi' && r.filterCondition === 'lt' && Math.abs((r.filterValue || 0) - avgRsiLong) < 2)) {
+            aiKnowledgeBase.push(newRule);
+            context.saveKnowledgeDB(newRule).catch(() => {});
+            console.log(`[MODEL SYNTHESIZER] Autonomous LONG RSI rule generated: ${ruleText}`);
+          }
         }
       }
 
       // 2. Analyze Order Book Imbalance feature: index 6
-      const avgImbalance = profitableTrades.reduce((acc, t) => acc + ((t as any).features?.[6] || 0) * 100, 0) / profitableTrades.length;
-      if (avgImbalance > 55) {
-        const ruleId = `auto_ob_${Date.now()}`;
-        const ruleText = `Автоматическое правило ИИ: Повышенная вероятность снижения монеты при дисбалансе лимитников в стакане > ${avgImbalance.toFixed(1)}%. Статистически подтверждено в (${profitableTrades.length} сделках).`;
-        const newRule = { 
-          id: ruleId, agent: 'SCANNER' as any, text: ruleText,
-          filterIndicator: 'volume', filterCondition: 'gt', filterValue: Number(avgImbalance.toFixed(1)), filterAction: 'bonus',
-          impact: 10, successRate: 0.83, usageCount: profitableTrades.length
-        };
-        if (!aiKnowledgeBase.find(r => r.text && r.text.includes('дисбалансе лимитников') && Math.abs((r.filterValue || 0) - avgImbalance) < 5)) {
-          aiKnowledgeBase.push(newRule);
-          context.saveKnowledgeDB(newRule).catch(() => {});
-          console.log(`[MODEL SYNTHESIZER] Autonomous Book Imbalance rule generated: ${ruleText}`);
+      if (profitableShort.length >= 10) {
+        const avgImbalance = profitableShort.reduce((acc, t) => acc + ((t as any).features?.[6] || 0) * 100, 0) / profitableShort.length;
+        if (avgImbalance > 55) {
+          const ruleId = `auto_ob_${Date.now()}`;
+          const ruleText = `Автоматическое правило ИИ (SHORT): Повышенная вероятность снижения монеты при дисбалансе лимитников в стакане > ${avgImbalance.toFixed(1)}%. Статистически подтверждено (${profitableShort.length} сделок).`;
+          const newRule = {
+            id: ruleId, agent: 'SCANNER' as any, text: ruleText,
+            filterIndicator: 'ob_imbalance', filterCondition: 'gt', filterValue: Number(avgImbalance.toFixed(1)), filterAction: 'bonus',
+            impact: 10, successRate: 0.83, usageCount: profitableShort.length
+          };
+          if (!aiKnowledgeBase.find(r => r.filterIndicator === 'ob_imbalance' && Math.abs((r.filterValue || 0) - avgImbalance) < 5)) {
+            aiKnowledgeBase.push(newRule);
+            context.saveKnowledgeDB(newRule).catch(() => {});
+            console.log(`[MODEL SYNTHESIZER] Autonomous Book Imbalance rule generated: ${ruleText}`);
+          }
         }
       }
 
-      // 3. Analyze EMA 50 distance: index 3
+      // 3. Analyze EMA 50 distance / Volatility extension: index 3
       const avgEma50Dist = profitableTrades.reduce((acc, t) => acc + Math.abs((t as any).features?.[3] || 0), 0) / profitableTrades.length;
       if (avgEma50Dist > 4.0) {
         const ruleId = `auto_ema_${Date.now()}`;
-        const ruleText = `Автоматическое правило ИИ: Эффективность шорта возрастает при удалении цены от EMA50 более чем на ${avgEma50Dist.toFixed(1)}%. Затухание импульса подтверждено статистикой.`;
-        const newRule = { 
-          id: ruleId, agent: 'SCANNER' as any, text: ruleText,
-          filterIndicator: 'trend', filterCondition: 'gt', filterValue: Number(avgEma50Dist.toFixed(1)), filterAction: 'bonus',
+        const ruleText = `Автоматическое правило ИИ (SHORT/LONG): Эффективность импульсного возврата возрастает при отклонении цены от EMA50 более чем на ${avgEma50Dist.toFixed(1)}%. Подтверждено статистикой.`;
+        const newRule = {
+          id: ruleId, agent: 'GENERAL' as any, text: ruleText,
+          filterIndicator: 'volatility', filterCondition: 'gt', filterValue: Number(avgEma50Dist.toFixed(1)), filterAction: 'bonus',
           impact: 8, successRate: 0.80, usageCount: profitableTrades.length
         };
-        if (!aiKnowledgeBase.find(r => r.text && r.text.includes('удалении цены от EMA50'))) {
+        if (!aiKnowledgeBase.find(r => r.text && r.text.includes('EMA50'))) {
           aiKnowledgeBase.push(newRule);
           context.saveKnowledgeDB(newRule).catch(() => {});
           console.log(`[MODEL SYNTHESIZER] Autonomous EMA distance rule generated: ${ruleText}`);

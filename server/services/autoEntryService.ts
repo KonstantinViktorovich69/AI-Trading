@@ -65,7 +65,7 @@ export interface AutoEntryParams {
   maxRealPositions?: number;
   sameDirectionRealCount?: number;
   maxSameDirectionPositions?: number;
-  sourcePath?: 'MAIN_VIRTUAL' | 'WORKER_VIRTUAL' | 'MAIN_REAL_STUB' | 'WORKER_REAL_STUB';
+  sourcePath?: 'MAIN_VIRTUAL' | 'WORKER_VIRTUAL' | 'MAIN_REAL' | 'WORKER_REAL' | 'MAIN_REAL_STUB' | 'WORKER_REAL_STUB';
   features?: number[];
 }
 
@@ -211,7 +211,7 @@ export async function runCanonicalAutoEntry(
   const resolvedMarketType: MarketType = tradeIntent?.marketType || (marketInput.marketType === 'SPOT' ? 'SPOT' : 'FUTURES');
   const requestedMode: TradingMarketMode = tradeIntent?.requestedMode || (marketInput.tradingMode === 'SPOT' ? 'SPOT' : marketInput.tradingMode === 'FUTURES' ? 'FUTURES' : 'HYBRID');
   const allowedDirections: AllowedTradingDirections = tradeIntent?.allowedDirections || (marketInput.allowedTradingDirections || marketInput.allowedDirections || 'BOTH');
-  const sourcePath = params.sourcePath || (isReal ? 'MAIN_REAL_STUB' : 'MAIN_VIRTUAL');
+  const sourcePath = params.sourcePath || (isReal ? 'MAIN_REAL' : 'MAIN_VIRTUAL');
 
   // 5. Execution according to Mode (REAL vs PAPER)
   if (isReal) {

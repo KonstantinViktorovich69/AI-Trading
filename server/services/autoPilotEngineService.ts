@@ -43,6 +43,8 @@ export interface AutopilotEngineServiceDependencies {
   getApiHealth?: () => Record<string, any>;
   getTickerTimestamp?: () => number | undefined;
   getBtcOhlcvTimestamp?: () => number | undefined;
+  commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
+  commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
 }
 
 export class AutopilotEngineService {
@@ -120,6 +122,8 @@ export class AutopilotEngineService {
       getGlobalTrueOhlcv: this.deps.getGlobalTrueOhlcv,
       getAiKnowledgeBase: this.deps.getAiKnowledgeBase,
       getVirtualBalance: this.deps.getVirtualBalance,
+      setVirtualBalance: this.deps.setVirtualBalance,
+      saveBalanceDB: this.deps.saveBalanceDB,
       readLocalDB: this.deps.readLocalDB,
       saveTradeDB: this.deps.saveTradeDB,
       emitSignalsUpdated: this.deps.emitSignalsUpdated,
@@ -128,7 +132,9 @@ export class AutopilotEngineService {
       executeRealPartialCloseOnExchange: this.deps.executeRealPartialCloseOnExchange,
       executeRealOpenOnExchange: this.deps.executeRealOpenOnExchange,
       setRealTradeSlTpOnExchange: this.deps.setRealTradeSlTpOnExchange,
-      runAiGeneration: this.deps.runAiGeneration
+      runAiGeneration: this.deps.runAiGeneration,
+      commitPaperCloseTx: this.deps.commitPaperCloseTx,
+      commitPaperDcaTx: this.deps.commitPaperDcaTx
     };
 
     await runAiExpertTraderLoop(expertDeps);

@@ -103,6 +103,31 @@ describe('virtualTradeEngine service', () => {
     expect(mockDeps.saveTradeDB).toHaveBeenCalled();
   });
 
+  it('prevents premature STOP_LOSS close on initial wick ticks when slViolationSeconds < required duration', async () => {
+    mockDeps.getGlobalCcxtTickers = () => ({
+      weex: {
+        'BTC/USDT': { last: 66500, bid: 66490, ask: 66510, close: 66500 }
+      }
+    });
+
+    sampleTrade.slViolationSeconds = 0;
+    await manageActiveTrades(mockDeps);
+
+    // Tick 1: anti-wick timer increments once to 1, trade MUST stay OPEN (< 5s threshold for virtual)
+    expect(sampleTrade.slViolationSeconds).toBe(1);
+    expect(sampleTrade.status).toBe('OPEN');
+
+    // If price recovers back inside SL, timer resets to 0
+    mockDeps.getGlobalCcxtTickers = () => ({
+      weex: {
+        'BTC/USDT': { last: 65800, bid: 65795, ask: 65805, close: 65800 }
+      }
+    });
+    await manageActiveTrades(mockDeps);
+    expect(sampleTrade.slViolationSeconds).toBe(0);
+    expect(sampleTrade.status).toBe('OPEN');
+  });
+
   it('executes DCA grid order when price crosses grid level', async () => {
     mockDeps.getGlobalCcxtTickers = () => ({
       weex: {

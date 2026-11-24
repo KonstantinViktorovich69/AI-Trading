@@ -1,3 +1,5 @@
+import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
+
 export interface Candle {
   time: number;
   open: number;
@@ -103,9 +105,9 @@ export function calculateBollingerBands(
   }
 
   return {
-    upper: Number(upper.toFixed(5)),
-    middle: Number(middle.toFixed(5)),
-    lower: Number(lower.toFixed(5)),
+    upper: formatPricePrecision(upper),
+    middle: formatPricePrecision(middle),
+    lower: formatPricePrecision(lower),
     bandwidth: Number(bandwidth.toFixed(2)),
     status
   };
@@ -170,7 +172,7 @@ export function calculateParabolicSAR(
   }
 
   return {
-    sar: Number(sar.toFixed(5)),
+    sar: formatPricePrecision(sar),
     direction: isBull ? 'BULLISH' : 'BEARISH',
     flipped
   };
@@ -228,7 +230,7 @@ export function calculateVWAP(candles: Candle[]): number {
   }
 
   if (cumulativeVolume === 0) return candles[candles.length - 1].close;
-  return Number((cumulativeTypicalVolume / cumulativeVolume).toFixed(5));
+  return formatPricePrecision(cumulativeTypicalVolume / cumulativeVolume);
 }
 
 /**
@@ -255,7 +257,7 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
   if (totalRange > 0 && upperWick / totalRange >= 0.5 && (current.high >= highest24 * 0.995 || rsi > 70)) {
     const idealMin = current.close * 0.995;
     const idealMax = current.high;
-    const smartLimit = Number(((idealMin + idealMax) / 2).toFixed(5));
+    const smartLimit = formatPricePrecision((idealMin + idealMax) / 2);
 
     return {
       patternName: 'Шпиль на 1м / Ложный пробой (SHORT)',
@@ -265,11 +267,11 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
       reasons: [
         `Длинная верхняя тень (${Math.round((upperWick / totalRange) * 100)}% диапазона)`,
         `RSI перегрет: ${rsi}`,
-        `Снятие ликвидности у максимума $${highest24.toFixed(4)}`
+        `Снятие ликвидности у максимума $${formatPriceStr(highest24)}`
       ],
       smartLimitTarget: smartLimit,
-      idealEntryMin: Number(idealMin.toFixed(5)),
-      idealEntryMax: Number(idealMax.toFixed(5)),
+      idealEntryMin: formatPricePrecision(idealMin),
+      idealEntryMax: formatPricePrecision(idealMax),
       recentHigh: highest24,
       recentLow: lowest24,
       isLiquiditySweep: true,
@@ -281,7 +283,7 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
   if (totalRange > 0 && lowerWick / totalRange >= 0.5 && (current.low <= lowest24 * 1.005 || rsi < 30)) {
     const idealMin = current.low;
     const idealMax = current.close * 1.005;
-    const smartLimit = Number(((idealMin + idealMax) / 2).toFixed(5));
+    const smartLimit = formatPricePrecision((idealMin + idealMax) / 2);
 
     return {
       patternName: 'Отскок от дна / Пинбар поддержки (LONG)',
@@ -291,11 +293,11 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
       reasons: [
         `Длинная нижняя тень (${Math.round((lowerWick / totalRange) * 100)}% диапазона)`,
         `RSI перепродан: ${rsi}`,
-        `Захват ликвидности на минимуме $${lowest24.toFixed(4)}`
+        `Захват ликвидности на минимуме $${formatPriceStr(lowest24)}`
       ],
       smartLimitTarget: smartLimit,
-      idealEntryMin: Number(idealMin.toFixed(5)),
-      idealEntryMax: Number(idealMax.toFixed(5)),
+      idealEntryMin: formatPricePrecision(idealMin),
+      idealEntryMax: formatPricePrecision(idealMax),
       recentHigh: highest24,
       recentLow: lowest24,
       isLiquiditySweep: true,
@@ -307,7 +309,7 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
   if (sarResult.direction === 'BEARISH' && sarResult.flipped && (bb.status === 'OVERBOUGHT' || rsi > 68)) {
     const idealMin = current.close * 0.998;
     const idealMax = current.high;
-    const smartLimit = Number(((idealMin + idealMax) / 2).toFixed(5));
+    const smartLimit = formatPricePrecision((idealMin + idealMax) / 2);
 
     return {
       patternName: 'SAR Peak Reversal / Параболический разворот (SHORT)',
@@ -320,8 +322,8 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
         `RSI: ${rsi}`
       ],
       smartLimitTarget: smartLimit,
-      idealEntryMin: Number(idealMin.toFixed(5)),
-      idealEntryMax: Number(idealMax.toFixed(5)),
+      idealEntryMin: formatPricePrecision(idealMin),
+      idealEntryMax: formatPricePrecision(idealMax),
       recentHigh: highest24,
       recentLow: lowest24,
       isLiquiditySweep: true,
@@ -333,7 +335,7 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
   if (sarResult.direction === 'BULLISH' && sarResult.flipped && (bb.status === 'OVERSOLD' || rsi < 32)) {
     const idealMin = current.low;
     const idealMax = current.close * 1.002;
-    const smartLimit = Number(((idealMin + idealMax) / 2).toFixed(5));
+    const smartLimit = formatPricePrecision((idealMin + idealMax) / 2);
 
     return {
       patternName: 'SAR Bottom Reversal / Отскок пролива (LONG)',
@@ -346,8 +348,8 @@ export function detectTradingPatterns(candles: Candle[]): PatternDetectionResult
         `RSI: ${rsi}`
       ],
       smartLimitTarget: smartLimit,
-      idealEntryMin: Number(idealMin.toFixed(5)),
-      idealEntryMax: Number(idealMax.toFixed(5)),
+      idealEntryMin: formatPricePrecision(idealMin),
+      idealEntryMax: formatPricePrecision(idealMax),
       recentHigh: highest24,
       recentLow: lowest24,
       isLiquiditySweep: true,

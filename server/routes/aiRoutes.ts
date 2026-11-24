@@ -76,17 +76,8 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
     res.json({ success: true, instructions: ctx.DEFAULT_BASELINE_EXPERT_INSTRUCTIONS });
   });
 
-  // GET /api/debug-env
-  router.get('/debug-env', (req: Request, res: Response) => {
-    if (process.env.NODE_ENV === 'production') {
-      return res.status(404).json({ success: false, error: 'Not found' });
-    }
-    res.json({
-      success: true,
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-      nextGeminiConfigured: Boolean(process.env.NEXT_PUBLIC_GEMINI_API_KEY)
-    });
-  });
+  // Канонический GET /api/debug-env объявлен в server/routes/systemRoutes.ts.
+
 
   // GET /api/market/news
   router.get('/market/news', async (req: Request, res: Response) => {
@@ -383,11 +374,22 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
         });
         if (closeResult && closeResult.success) {
           isClosed = true;
+          trade.status = 'CLOSED';
+          trade.closeTime = Date.now();
+          trade.closePrice = safePrice;
+          trade.pnl = safePnlUsd;
+          trade.pnlPercent = safePnlPct;
+          trade.aiAdvice = decisionAdvice;
+          if (typeof closeResult.newBalance === 'number') {
+            ctx.setVirtualBalance(closeResult.newBalance);
+          }
         }
       }
 
       trade.lastAiCheck = Date.now();
-      ctx.saveTradeDB(trade, true);
+      if (!isClosed) {
+        ctx.saveTradeDB(trade, true);
+      }
 
       res.json({
         success: true,
@@ -505,19 +507,33 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
   });
 
   // POST /api/paper-trade/ai-update
-  router.post('/paper-trade/ai-update', (req: Request, res: Response) => {
+  router.post('/paper-trade/ai-update', async (req: Request, res: Response) => {
     const { id, advice, action, currentPrice, pnlPct, pnlUsd, newSl } = req.body;
     const virtualTrades = ctx.getVirtualTrades();
     const trade = virtualTrades.find(t => t.id === id);
     if (!trade) return res.status(404).json({ success: false, error: 'Trade not found' });
     trade.aiAdvice = advice;
     trade.lastAiCheck = Date.now();
+    const globalSettings = ctx.getGlobalSettings ? ctx.getGlobalSettings() : {};
+    const minAutoClosePct = Number(globalSettings?.minNormalAutoCloseNetPnlPct ?? globalSettings?.exitMinNormalAutoCloseNetPnlPct ?? 6.0);
 
     if (trade.mode === 'AUTO' && action === 'CLOSE') {
-      if (pnlPct > 0 && pnlPct < 7.5) {
-        console.log(`[AI GUARD] AI requested CLOSE on profit of only ${pnlPct.toFixed(2)}% for ${trade.symbol}. Overridden to HOLD.`);
+      if (pnlPct > 0 && pnlPct < minAutoClosePct) {
+        console.log(`[AI GUARD] AI requested CLOSE on profit of only ${pnlPct.toFixed(2)}% (< ${minAutoClosePct}%) for ${trade.symbol}. Overridden to HOLD.`);
         trade.aiAdvice = `Запрет на микро-закрытия (${pnlPct.toFixed(2)}%): ИИ рекомендовал закрыть сделку, но система удержала ее, ожидая более сильный профит.`;
       } else {
+        let txResult: any = null;
+        if (!(trade as any).isAutoLearning && !trade.isReal && typeof ctx.executePaperTradeCloseTransaction === 'function') {
+          try {
+            txResult = await ctx.executePaperTradeCloseTransaction(ctx.dbAtomicStore, {
+              tradeId: trade.id,
+              closeEventId: `close_aiupd_${Date.now()}_${trade.id}`,
+              closeRatio: 1.0,
+              pnl: Number(pnlUsd || 0),
+              isFullClose: true
+            });
+          } catch {}
+        }
         trade.status = 'CLOSED';
         trade.closeTime = Date.now();
         trade.closePrice = currentPrice;
@@ -528,8 +544,12 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
         trade.pnlPercent = pnlPct;
         trade.pnl = pnlUsd;
         if (!(trade as any).isAutoLearning && !trade.isReal) {
-          const tradeMargin = (trade as any).margin || (trade as any).initialMargin || (trade.amount ? trade.amount / (trade.leverage || 1) : 0);
-          ctx.setVirtualBalance(Number((ctx.getVirtualBalance() + tradeMargin + trade.pnl).toFixed(2)));
+          if (txResult && typeof txResult.newBalance === 'number') {
+            ctx.setVirtualBalance(Number(txResult.newBalance.toFixed(2)));
+          } else {
+            const tradeMargin = (trade as any).margin || (trade as any).initialMargin || (trade.amount ? trade.amount / (trade.leverage || 1) : 0);
+            ctx.setVirtualBalance(Number((ctx.getVirtualBalance() + tradeMargin + (trade.pnl || 0)).toFixed(2)));
+          }
           ctx.saveBalanceDB();
         }
         if (trade.isReal) {

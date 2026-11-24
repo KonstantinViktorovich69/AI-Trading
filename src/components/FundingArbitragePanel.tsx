@@ -37,17 +37,24 @@ export const FundingArbitragePanel: React.FC<FundingArbitragePanelProps> = ({ ad
     try {
       setLoading(true);
       const res = await fetch('/api/funding-arbitrage');
-      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+      if (!res.ok) {
+        if (addToast) addToast(`Не удалось загрузить ставки фандинга (HTTP ${res.status})`, 'warning');
+        return;
+      }
+      if (res.headers.get('content-type')?.includes('application/json')) {
         const text = await res.text();
         if (text.trim()) {
           const data = JSON.parse(text);
           if (data.success && Array.isArray(data.opportunities)) {
             setOpportunities(data.opportunities);
+          } else if (data?.error && addToast) {
+            addToast(`Ошибка загрузки фандинга: ${data.error}`, 'warning');
           }
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('[Funding Arbitrage] Fetch error:', err);
+      if (addToast) addToast(`Ошибка сети при загрузке фандинга: ${err?.message || err}`, 'error');
     } finally {
       setLoading(false);
     }
@@ -112,8 +119,8 @@ export const FundingArbitragePanel: React.FC<FundingArbitragePanelProps> = ({ ad
     ? (opportunities.slice(0, 10).reduce((acc, curr) => acc + curr.fundingRateApy, 0) / Math.min(10, opportunities.length)).toFixed(1)
     : '0.0';
 
-  // Calculator outputs
-  const selectedOppRate = selectedOpp ? selectedOpp.fundingRate : (maxPositive ? maxPositive.fundingRate : 0.001);
+  // Calculator outputs (use abs rate because squeeze long harvests negative funding)
+  const selectedOppRate = Math.abs(selectedOpp ? selectedOpp.fundingRate : (maxPositive ? maxPositive.fundingRate : 0.001));
   const yieldPer8hUsd = (capital * leverage * selectedOppRate).toFixed(2);
   const dailyYieldUsd = (capital * leverage * selectedOppRate * 3).toFixed(2);
   const monthlyYieldUsd = (capital * leverage * selectedOppRate * 3 * 30).toFixed(2);
@@ -134,19 +141,20 @@ export const FundingArbitragePanel: React.FC<FundingArbitragePanelProps> = ({ ad
         })
       });
 
-      if (res.ok) {
-        const text = await res.text();
-        if (text.trim()) {
-          const data = JSON.parse(text);
-          if (data.success) {
-            if (addToast) addToast(`✅ Успешно запущен фарминг фандинга по ${opp.symbol}! Сделка открыта в терминале.`, 'success');
-          } else {
-            if (addToast) addToast(`⚠️ Ошибка запуска: ${data.error || 'Не удалось выполнить'}`, 'warning');
-          }
-        }
+      const text = await res.text();
+      let data: any = null;
+      if (text.trim()) {
+        try { data = JSON.parse(text); } catch {}
+      }
+
+      if (res.ok && data?.success) {
+        if (addToast) addToast(`Успешно запущен фарминг фандинга по ${opp.symbol}! Сделка открыта в терминале.`, 'success');
+      } else {
+        const errMsg = data?.error || `HTTP ${res.status}`;
+        if (addToast) addToast(`Ошибка запуска (${opp.symbol}): ${errMsg}`, res.status >= 500 ? 'error' : 'warning');
       }
     } catch (e: any) {
-      if (addToast) addToast(`❌ Ошибка сети: ${e?.message || e}`, 'error');
+      if (addToast) addToast(`Ошибка сети: ${e?.message || e}`, 'error');
     } finally {
       setExecutingSymbol(null);
     }

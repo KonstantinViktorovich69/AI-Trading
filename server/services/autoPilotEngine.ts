@@ -7,7 +7,7 @@ import { dbAtomicStore } from '../atomicDbSaver.ts';
 import { type AgentDecisionEnvelope, evaluateCommitteeConsensus } from './agentEngine.ts';
 import { createAutopilotTradeIntentFromScanner } from './autopilotIntentFactory.ts';
 import { type AutoEntryExecutionPort } from './autoEntryService.ts';
-import { calculateStructuralStopLoss, calculateStructuralTpLadder } from './structuralExitLevels.ts';
+import { calculateStructuralStopLoss, calculateStructuralTpLadder, computeTp4FloorPct, buildSyncedTpStages } from './structuralExitLevels.ts';
 import { calculateOteEntryZone } from './oteEntryCalculator.ts';
 import { addOtePendingCandidate, getOtePendingCandidates } from './oteVirtualQueue.ts';
 import { isTraditionalEquitySymbol } from './marketSignalScanner.ts';
@@ -22,6 +22,7 @@ import { calculateProbabilityV2IfAccepted } from './quantModelV2.ts';
 import { evaluateSessionFilter } from './sessionTradingService.ts';
 import { evaluateEvidenceGate } from './evidenceGate.ts';
 import { resolveEvidenceTrades } from './tradeArchive.ts';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 export interface AutoPilotEngineDependencies {
   getGlobalSettings: () => any;
@@ -75,10 +76,7 @@ export interface CandidateQueueOptions {
  * Robust numerical price formatter that prevents truncation to 0 for small crypto assets
  */
 export function formatNumericPrice(p: number): number {
-  if (!p || isNaN(p) || p <= 0) return p;
-  if (p < 0.0001) return Number(p.toPrecision(6));
-  if (p < 1) return Number(p.toFixed(6));
-  return Number(p.toFixed(5));
+  return formatPricePrecision(p);
 }
 
 /**
@@ -346,6 +344,10 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
             continue;
         }
 
+        const isSellSignal = currentSig.signal && (currentSig.signal.includes('SELL') || currentSig.signal.includes('SHORT'));
+        const isBuySignal = currentSig.signal && (currentSig.signal.includes('BUY') || currentSig.signal.includes('LONG'));
+        const candidateSide: 'LONG' | 'SHORT' = isBuySignal ? 'LONG' : (isSellSignal ? 'SHORT' : (currentSig.side === 'LONG' ? 'LONG' : 'SHORT'));
+
         // --- КВАНТОВОЕ АВТО-ОБУЧЕНИЕ: ПРОВЕРКА ПРАВИЛ БАЗЫ ЗНАНИЙ ---
         const aiKnowledgeBase = deps.getAiKnowledgeBase ? deps.getAiKnowledgeBase() : [];
         const currentMarketPulse = deps.getGlobalMarketPulse ? deps.getGlobalMarketPulse() : { bias: 0 };
@@ -362,7 +364,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 change24h: Number(currentSig.change24h) || undefined
             },
             aiKnowledgeBase,
-            { dedupeCap: kbDedupeCapEnabled }
+            { dedupeCap: kbDedupeCapEnabled, side: candidateSide }
         );
 
         if (kbEval.isBlocked) {
@@ -382,10 +384,6 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
         } else if (kbEval.bonusScore > 0) {
             finalAiScore = Math.min(100, finalAiScore + kbEval.bonusScore);
         }
-
-        const isSellSignal = currentSig.signal && (currentSig.signal.includes('SELL') || currentSig.signal.includes('SHORT'));
-        const isBuySignal = currentSig.signal && (currentSig.signal.includes('BUY') || currentSig.signal.includes('LONG'));
-        const candidateSide: 'LONG' | 'SHORT' = isBuySignal ? 'LONG' : (isSellSignal ? 'SHORT' : (currentSig.side === 'LONG' ? 'LONG' : 'SHORT'));
 
         // --- КВАНТОВАЯ ЛОГИСТИЧЕСКАЯ РЕГРЕССИЯ (MODEL WEIGHTS BETA0..BETA11) ---
         let entryQuantP: number | undefined;
@@ -442,7 +440,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                         console.log(`[QUANT LOGISTIC MODEL] ${symbol}: p=${(activeQuantProb.p * 100).toFixed(1)}% (sideAware=${modelSideAwareFeatures}) -> AI Score adjusted ${scoreBefore} -> ${finalAiScore} (${probAdjustment > 0 ? '+' : ''}${probAdjustment} pts)`);
                     }
 
-                    if (activeQuantProb.p < 0.32) {
+                    if (activeQuantProb.p < 0.32 && !(requireModelMaturity && !isModelMature)) {
                         try { incFunnel('quant_guard', 'win_prob_below_32pct', symbol); } catch {}
                         console.log(`[QUANT LOGISTIC GUARD] Skipping entry for ${symbol}: Win probability ${(activeQuantProb.p * 100).toFixed(1)}% is below 32% safety threshold.`);
                         continue;
@@ -596,8 +594,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
             continue;
         }
 
-        // Bullish / Bearish Expansion guards
-        const isBullishExpansion = marketRegime === 'BULL_TREND' || marketRegime === 'PUMP';
+        // Bullish / Bearish Expansion guards (using canonical MarketRegime values)
+        const isBullishExpansion = marketRegime === 'TREND_UP';
         if (isBullishExpansion && finalAiScore < 85 && (currentSig.signal.includes('SELL') || currentSig.signal.includes('SHORT'))) {
             try { incFunnel('shield_bull_expansion', 'bull_expansion_short_low_score', symbol); } catch {}
             continue;
@@ -607,7 +605,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
             continue; // Skip traditional stock equities (DELL, AAL, CRM, etc.) from crypto scalp engine
         }
 
-        const isBearishExpansion = marketRegime === 'BEAR_TREND' || marketRegime === 'DUMP';
+        const isBearishExpansion = marketRegime === 'TREND_DOWN';
         if (isBearishExpansion && finalAiScore < 85 && (currentSig.signal.includes('BUY') || currentSig.signal.includes('LONG'))) {
             try { incFunnel('shield_bear_expansion', 'bear_expansion_long_low_score', symbol); } catch {}
             continue;
@@ -656,7 +654,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
             }
 
             // 2. В падающем/медвежьем рынке для LONG требуется повышенный балл или подтвержденный разворотный импульс
-            const isBearishRegime = marketRegime === 'BEAR_TREND' || marketRegime === 'PANIC_DUMP' || btcTrend24h < -2.5;
+            const isBearishRegime = marketRegime === 'TREND_DOWN' || marketRegime === 'HIGH_VOLATILITY' || btcTrend24h < -2.5;
             if (isBearishRegime && finalAiScore < 92 && volumeSpike < 1.5 && (Number(currentSig.riseFromLow) || 0) < 2.0) {
                 try { incFunnel('shield_bear_regime_long', 'bearish_market_long_low_score', symbol); } catch {}
                 console.log(`[AUTOPILOT LONG SHIELD] Ignored ${symbol} LONG in Bearish Market: score ${finalAiScore} < 92 without volume spike or reversal rise`);
@@ -789,19 +787,27 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 // TP2: 2.2%..2.7% (фиксация прибыли)
                 // TP3: 3.3%..4.0% (фиксация импульса)
                 // TP4: 4.5%..6.0% (полный выход из позиции)
+                const isCounterTrendVirtual = (!isSellSignal && marketRegime === 'TREND_DOWN') || (isSellSignal && marketRegime === 'TREND_UP');
+                const minNetPnlFloorVirtual = (globalSettings as any).minNormalAutoCloseNetPnlPct ?? (globalSettings as any).exitMinNormalAutoCloseNetPnlPct ?? 6.0;
                 const dAutoTp1 = Math.max(1.30, 1.60 * autoVolSqueezeFactor);
                 const dAutoTp2 = Math.max(2.20, 2.70 * autoVolSqueezeFactor);
                 const dAutoTp3 = Math.max(3.30, 4.00 * autoVolSqueezeFactor);
-                const dAutoTp4 = Math.max(4.50, Math.min(6.50, 5.50 * autoVolSqueezeFactor));
+                const dAutoTp4 = computeTp4FloorPct({
+                    volSqueezeFactor: autoVolSqueezeFactor,
+                    isCounterTrend: isCounterTrendVirtual,
+                    leverage: adaptiveLeverageVirtual,
+                    minNetPnlPct: minNetPnlFloorVirtual
+                });
 
-                // Structural Stop-Loss (привязанный к localLow5m/localHigh5m и буферу ATR)
+                // Structural Stop-Loss (привязанный к ближайшему пивоту 5m и буферу ATR с адаптацией под волатильность)
                 const structuralSlVirtual = calculateStructuralStopLoss({
                     isSellSignal,
                     referencePrice: optimizedEntryPrice,
-                    localLow5m: cachedIndicators.localLow5m ?? price,
-                    localHigh5m: cachedIndicators.localHigh5m ?? price,
+                    localLow5m: cachedIndicators.pivotLow5m ?? cachedIndicators.localLow5m ?? price,
+                    localHigh5m: cachedIndicators.pivotHigh5m ?? cachedIndicators.localHigh5m ?? price,
                     atr,
-                    dAutoTp1OrDRealTp1: dAutoTp1
+                    dAutoTp1OrDRealTp1: dAutoTp1,
+                    volatilityPct: volatility
                 });
                 const slDistVal = optimizedEntryPrice * structuralSlVirtual.slPct;
                 const slPctVal = structuralSlVirtual.slPct;
@@ -810,8 +816,9 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 const kVal = calculateKelly(finalAiScore, rewardToRiskVal);
                 const virtualRiskBudget = virtualBalance * Math.max(0.1, kVal) * 0.05;
                 const targetVirtualPosVal = slPctVal > 0 ? (virtualRiskBudget / slPctVal) : (virtualBalance * Math.max(0.1, kVal));
+                const targetVirtualMargin = targetVirtualPosVal / Math.max(1, adaptiveLeverageVirtual);
                 
-                // Scale base position size and minimum size based on current virtualBalance
+                // Scale base position margin and minimum margin based on current virtualBalance
                 let minBaseSize = 20;
                 let maxPctOfBalance = 0.15;
                 if (virtualBalance <= 150) {
@@ -823,7 +830,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 } else if (virtualBalance <= 500) {
                     maxPctOfBalance = 0.12;
                 }
-                const baseSize = Math.max(minBaseSize, Math.min(virtualBalance * maxPctOfBalance, targetVirtualPosVal));
+                const baseSize = Math.max(minBaseSize, Math.min(virtualBalance * maxPctOfBalance, targetVirtualMargin));
 
                 const openAutoTradesNowCount = activeVirtualCount;
                 let portfolioOverexposureMultiplier = 1.0;
@@ -846,33 +853,36 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 }
 
                 let calculatedAmount = Number((baseSize * sizeMultiplierVirtual * portfolioOverexposureMultiplier * challengeRiskMultiplier * sctoSizeMult).toFixed(1));
-                const requiredMargin = calculatedAmount / adaptiveLeverageVirtual;
-                if (requiredMargin > virtualBalance * 0.95) {
-                    calculatedAmount = Number((virtualBalance * 0.95 * adaptiveLeverageVirtual).toFixed(1));
+                if (calculatedAmount > virtualBalance * 0.95) {
+                    calculatedAmount = Number((virtualBalance * 0.95).toFixed(1));
                     if (calculatedAmount < 1.0) {
-                        calculatedAmount = Math.max(5.0, Number((virtualBalance * 0.5 * adaptiveLeverageVirtual).toFixed(1)));
+                        calculatedAmount = Math.max(5.0, Number((virtualBalance * 0.5).toFixed(1)));
                     }
                 }
 
                 const autoImbVal = orderBookImbalance[normalizeSymbol(symbol)]?.imbalance ?? 50;
                 const autoRatios = calculateAdaptiveCloseRatios(autoImbVal, volatility);
 
-                // Structural TP Ladder (привязанный к swingHigh1h/swingLow1h)
+                // Structural TP Ladder (привязанный к ближайшему 1h пивоту с буфером опережения ликвидности)
                 const tpLadderVirtual = calculateStructuralTpLadder({
                     isSellSignal,
                     referencePrice: optimizedEntryPrice,
-                    swingHigh1h: cachedIndicators.swingHigh1h ?? price,
-                    swingLow1h: cachedIndicators.swingLow1h ?? price,
-                    dAutoTp4OrDRealTp4Floor: dAutoTp4
+                    swingHigh1h: cachedIndicators.pivotHigh1h ?? cachedIndicators.swingHigh1h ?? price,
+                    swingLow1h: cachedIndicators.pivotLow1h ?? cachedIndicators.swingLow1h ?? price,
+                    dAutoTp4OrDRealTp4Floor: dAutoTp4,
+                    frontRunPct: 0.25
                 });
 
                 const rawTakeProfit = tpLadderVirtual.stage4;
                 const adjustedTakeProfit = deps.getWallAdjustedTp(symbol, isSellSignal, optimizedEntryPrice, rawTakeProfit);
-
-                const stage1Target = tpLadderVirtual.stage1;
-                const stage2Target = tpLadderVirtual.stage2;
-                const stage3Target = tpLadderVirtual.stage3;
-                const stage4Target = tpLadderVirtual.stage4;
+                const syncedVirtualTp = buildSyncedTpStages({
+                    isSellSignal,
+                    entryPrice: optimizedEntryPrice,
+                    tpLadder: tpLadderVirtual,
+                    wallAdjustedTp: adjustedTakeProfit,
+                    closeRatios: autoRatios,
+                    leverage: adaptiveLeverageVirtual
+                });
 
                 const autoEntryPort: AutoEntryExecutionPort = {
                     saveTradeDB: async (t, imm) => {
@@ -890,12 +900,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                     getAtomicStoreRevision: () => deps.getAtomicStoreRevision(),
                     reservePaperMargin: async (amountOrMargin: number, immutableTradeId: string, entryIntentId: string, correlationId: string, trade: any) => {
                         const tradeLeverage = Math.max(1, Number(trade?.leverage || 1));
-                        const tradeNotional = Number(trade?.amount || amountOrMargin);
-                        const margin = trade?.margin
-                          ? Number(trade.margin)
-                          : (amountOrMargin === tradeNotional && tradeLeverage > 1
-                              ? Number((tradeNotional / tradeLeverage).toFixed(2))
-                              : Number(amountOrMargin.toFixed(2)));
+                        const tradeAmount = Number(trade?.amount || amountOrMargin);
+                        const margin = Number((trade?.margin ?? amountOrMargin).toFixed(2));
 
                         const tx = await executePaperTradeOpenTransaction(dbAtomicStore, {
                             tradeId: immutableTradeId,
@@ -904,8 +910,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                             margin,
                             trade: {
                                 ...trade,
-                                amount: tradeNotional,
-                                initialAmount: tradeNotional,
+                                amount: tradeAmount,
+                                initialAmount: tradeAmount,
                                 margin,
                                 initialMargin: margin,
                                 leverage: tradeLeverage
@@ -1037,13 +1043,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                             calculatedAmount,
                             leverage: adaptiveLeverageVirtual,
                             stopLoss: formatNumericPrice(structuralSlVirtual.stopLoss),
-                            takeProfit: adjustedTakeProfit,
-                            tpStages: [
-                                { targetPrice: stage1Target, targetPercent: Number((tpLadderVirtual.tp4DistancePct * 0.25).toFixed(2)), closeRatio: autoRatios[0] || 0.25, executed: false },
-                                { targetPrice: stage2Target, targetPercent: Number((tpLadderVirtual.tp4DistancePct * 0.50).toFixed(2)), closeRatio: autoRatios[1] || 0.30, executed: false },
-                                { targetPrice: stage3Target, targetPercent: Number((tpLadderVirtual.tp4DistancePct * 0.75).toFixed(2)), closeRatio: autoRatios[2] || 0.25, executed: false },
-                                { targetPrice: stage4Target, targetPercent: Number(tpLadderVirtual.tp4DistancePct.toFixed(2)), closeRatio: 1.0, executed: false }
-                            ],
+                            takeProfit: syncedVirtualTp.takeProfit,
+                            tpStages: syncedVirtualTp.tpStages,
                             gridOrders: (() => {
                                 if ((globalSettings as any).isDcaEnabled !== true || (globalSettings.dcaMultiplierFactor ?? 1.0) <= 0) {
                                     return [];
@@ -1077,6 +1078,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                     symbol,
                                     price,
                                     volume: Number(currentSig.volume) || 0,
+                                    side: candidateSide,
                                     trueOhlcv: GLOBAL_TRUE_OHLCV,
                                     tickers: GLOBAL_CCXT_TICKERS,
                                     orderBookImbalance
@@ -1384,22 +1386,31 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                             const cachedIndicatorsReal = GLOBAL_TRUE_OHLCV[normalizeSymbol(symbol)] || {};
                             const atr = currentSig.atr ? Number(currentSig.atr) : (GLOBAL_ATR[normalizeSymbol(symbol)] || (price * 0.015));
                             const realVolSqueezeFactor = (currentSig.atr && price > 0) ? Math.max(0.5, Math.min(1.8, (Number(currentSig.atr) / price * 100) / 1.75)) : 1.0;
+                            const isCounterTrendReal = (!isSellSignal && marketRegime === 'TREND_DOWN') || (isSellSignal && marketRegime === 'TREND_UP');
+                            const minNetPnlFloorReal = (globalSettings as any).minNormalAutoCloseNetPnlPct ?? (globalSettings as any).exitMinNormalAutoCloseNetPnlPct ?? 6.0;
+                            const realLeverageForTp = Math.max(5, adaptiveLeverageReal);
                             const dRealTp1 = Math.max(1.30, 1.60 * realVolSqueezeFactor);
                             const dRealTp2 = Math.max(2.20, 2.70 * realVolSqueezeFactor);
                             const dRealTp3 = Math.max(3.30, 4.00 * realVolSqueezeFactor);
-                            const dRealTp4 = Math.max(4.50, Math.min(6.50, 5.50 * realVolSqueezeFactor));
+                            const dRealTp4 = computeTp4FloorPct({
+                                volSqueezeFactor: realVolSqueezeFactor,
+                                isCounterTrend: isCounterTrendReal,
+                                leverage: realLeverageForTp,
+                                minNetPnlPct: minNetPnlFloorReal
+                            });
 
                             // Реалистичная точка входа по рыночной котировке (без искусственного завышения цен входа, искажающего PnL)
                             const optimizedEntryPriceReal = price;
 
-                            // Structural Stop-Loss (привязанный к localLow5m/localHigh5m и буферу ATR)
+                            // Structural Stop-Loss (привязанный к ближайшему пивоту 5m и буферу ATR с адаптацией под волатильность)
                             const structuralSlReal = calculateStructuralStopLoss({
                                 isSellSignal,
                                 referencePrice: optimizedEntryPriceReal,
-                                localLow5m: cachedIndicatorsReal.localLow5m ?? price,
-                                localHigh5m: cachedIndicatorsReal.localHigh5m ?? price,
+                                localLow5m: cachedIndicatorsReal.pivotLow5m ?? cachedIndicatorsReal.localLow5m ?? price,
+                                localHigh5m: cachedIndicatorsReal.pivotHigh5m ?? cachedIndicatorsReal.localHigh5m ?? price,
                                 atr,
-                                dAutoTp1OrDRealTp1: dRealTp1
+                                dAutoTp1OrDRealTp1: dRealTp1,
+                                volatilityPct: volatility
                             });
                             const slDistVal = optimizedEntryPriceReal * structuralSlReal.slPct;
                             const slPctVal = structuralSlReal.slPct;
@@ -1461,22 +1472,26 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                 const realLeverage = Math.max(5, adaptiveLeverageReal);
                                 const realRatios = calculateAdaptiveCloseRatios(realImbVal, volatility);
 
-                                // Structural TP Ladder (привязанный к swingHigh1h/swingLow1h)
+                                // Structural TP Ladder (привязанный к ближайшему 1h пивоту с буфером опережения ликвидности)
                                 const tpLadderReal = calculateStructuralTpLadder({
                                     isSellSignal,
                                     referencePrice: price,
-                                    swingHigh1h: cachedIndicatorsReal.swingHigh1h ?? price,
-                                    swingLow1h: cachedIndicatorsReal.swingLow1h ?? price,
-                                    dAutoTp4OrDRealTp4Floor: dRealTp4
+                                    swingHigh1h: cachedIndicatorsReal.pivotHigh1h ?? cachedIndicatorsReal.swingHigh1h ?? price,
+                                    swingLow1h: cachedIndicatorsReal.pivotLow1h ?? cachedIndicatorsReal.swingLow1h ?? price,
+                                    dAutoTp4OrDRealTp4Floor: dRealTp4,
+                                    frontRunPct: 0.25
                                 });
 
                                 const rawTpPrice = tpLadderReal.stage4;
                                 const adjustedTakeProfit = deps.getWallAdjustedTp(symbol, isSellSignal, price, rawTpPrice);
-
-                                const stage1Target = tpLadderReal.stage1;
-                                const stage2Target = tpLadderReal.stage2;
-                                const stage3Target = tpLadderReal.stage3;
-                                const stage4Target = tpLadderReal.stage4;
+                                const syncedRealTp = buildSyncedTpStages({
+                                    isSellSignal,
+                                    entryPrice: price,
+                                    tpLadder: tpLadderReal,
+                                    wallAdjustedTp: adjustedTakeProfit,
+                                    closeRatios: realRatios,
+                                    leverage: realLeverage
+                                });
 
                                 const realExecutionPort: AutoEntryExecutionPort = {
                                     executeRealOpenOnExchange: async (sym, side, amt, lev) => {
@@ -1514,12 +1529,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                     getAtomicStoreRevision: () => deps.getAtomicStoreRevision(),
                                     reservePaperMargin: async (amountOrMargin: number, immutableTradeId: string, entryIntentId: string, correlationId: string, trade: any) => {
                                         const tradeLeverage = Math.max(1, Number(trade?.leverage || 1));
-                                        const tradeNotional = Number(trade?.amount || amountOrMargin);
-                                        const margin = trade?.margin
-                                          ? Number(trade.margin)
-                                          : (amountOrMargin === tradeNotional && tradeLeverage > 1
-                                              ? Number((tradeNotional / tradeLeverage).toFixed(2))
-                                              : Number(amountOrMargin.toFixed(2)));
+                                        const tradeAmount = Number(trade?.amount || amountOrMargin);
+                                        const margin = Number((trade?.margin ?? amountOrMargin).toFixed(2));
 
                                         const tx = await executePaperTradeOpenTransaction(dbAtomicStore, {
                                             tradeId: immutableTradeId,
@@ -1528,8 +1539,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                             margin,
                                             trade: {
                                                 ...trade,
-                                                amount: tradeNotional,
-                                                initialAmount: tradeNotional,
+                                                amount: tradeAmount,
+                                                initialAmount: tradeAmount,
                                                 margin,
                                                 initialMargin: margin,
                                                 leverage: tradeLeverage
@@ -1623,7 +1634,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                         avgVolume: Number(currentSig?.volume24h) || Number(currentSig?.volume) || (mainRealOhlcv?.volume24h !== undefined ? Number(mainRealOhlcv.volume24h) : undefined),
                                         orderBookImbalance: (realImbVal - 50) / 50
                                     },
-                                    sourcePath: 'MAIN_REAL_STUB',
+                                    sourcePath: 'MAIN_REAL',
                                     correlationId: mainRealHunterDecision.correlationId,
                                     signalId: currentSig?.id || `sig_${mainRealHunterTimestamp}`
                                 });
@@ -1658,13 +1669,8 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                         calculatedAmount: step1Amount,
                                         leverage: realLeverage,
                                         stopLoss: formatNumericPrice(structuralSlReal.stopLoss),
-                                        takeProfit: adjustedTakeProfit,
-                                        tpStages: [
-                                            { targetPrice: stage1Target, targetPercent: Number((tpLadderReal.tp4DistancePct * 0.25).toFixed(2)), closeRatio: realRatios[0] || 0.25, executed: false },
-                                            { targetPrice: stage2Target, targetPercent: Number((tpLadderReal.tp4DistancePct * 0.50).toFixed(2)), closeRatio: realRatios[1] || 0.30, executed: false },
-                                            { targetPrice: stage3Target, targetPercent: Number((tpLadderReal.tp4DistancePct * 0.75).toFixed(2)), closeRatio: realRatios[2] || 0.25, executed: false },
-                                            { targetPrice: stage4Target, targetPercent: Number(tpLadderReal.tp4DistancePct.toFixed(2)), closeRatio: 1.0, executed: false }
-                                        ],
+                                        takeProfit: syncedRealTp.takeProfit,
+                                        tpStages: syncedRealTp.tpStages,
                                         gridOrders: (() => {
                                             if ((globalSettings as any).isDcaEnabled !== true || (globalSettings.dcaMultiplierFactor ?? 1.0) <= 0) {
                                                 return [];

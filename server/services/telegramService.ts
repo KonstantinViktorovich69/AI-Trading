@@ -1,6 +1,7 @@
 /**
  * Telegram & Discord Notification and Bot Command Service
  */
+import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 
 export interface TelegramBotConfig {
   id: string;
@@ -167,10 +168,7 @@ export function formatTelegramSignal(params: FormattedSignalParams): string {
 
   const formatPrice = (p: number) => {
     if (p === 0 || !p || isNaN(p)) return '0.00';
-    if (p < 0.00001) return p.toFixed(8);
-    if (p < 0.001) return p.toFixed(6);
-    if (p < 0.1) return p.toFixed(5);
-    if (p < 1) return p.toFixed(4);
+    if (p < 1) return formatPriceStr(p);
     if (p < 10) return p.toFixed(3);
     return p.toFixed(2);
   };
@@ -223,9 +221,9 @@ export function formatTelegramSignal(params: FormattedSignalParams): string {
     text += `• Прогноз ИИ: ${aiRationale}\n`;
   }
   text += `• Вероятность ${isShort ? 'падения' : 'роста'}: ~${Math.round(dropProb || 75)}%\n\n`;
-  const smartLimitTarget = Number(((idealEntryMin + idealEntryMax) / 2).toFixed(5));
+  const smartLimitTarget = formatPricePrecision((idealEntryMin + idealEntryMax) / 2);
   const smartLimitDistPct = Math.abs((smartLimitTarget - price) / price * 100).toFixed(2);
-  text += `🎯 <b>Smart Limit Target: $${smartLimitTarget}</b> (${isShort ? '+' : '-'}${smartLimitDistPct}% лимитный вход)\n`;
+  text += `🎯 <b>Smart Limit Target: $${formatPriceStr(smartLimitTarget)}</b> (${isShort ? '+' : '-'}${smartLimitDistPct}% лимитный вход)\n`;
   text += `Зоны входа: $${entryMinStr} — $${entryMaxStr} на 2% от депозита\n\n`;
   text += `🎯 TP1 (${isShort ? '-' : '+'}3%): $${tp1} — закрыть 50%, стоп → б/у\n`;
   text += `🎯 TP2 (${isShort ? '-' : '+'}5%): $${tp2} — закрыть 25%, стоп → б/у\n`;
@@ -327,7 +325,7 @@ export async function compileTelegramStats(ctx: TelegramStatsContext): Promise<s
       
       const pnlUsd = trade.amount * (pnlPct / 100);
       text += `• <b>${trade.symbol.replace(/[\/:]/g, '')}</b> (${trade.side} ${trade.leverage}x)\n`;
-      text += `  Вход: $${trade.entryPrice.toFixed(5)} → Тек: $${curPrice.toFixed(5)}\n`;
+      text += `  Вход: $${formatPriceStr(trade.entryPrice)} → Тек: $${formatPriceStr(curPrice)}\n`;
       text += `  PnL: <b>${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%</b> (${pnlUsd >= 0 ? '+' : ''}$${pnlUsd.toFixed(2)})\n`;
     }
   }

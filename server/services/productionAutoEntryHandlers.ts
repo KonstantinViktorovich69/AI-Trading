@@ -90,7 +90,7 @@ export async function executeMainRealAutoEntry(
     tpStages: params.tpStages,
     gridOrders: params.gridOrders,
     customCorrelationContext: params.customCorrelationContext,
-    sourcePath: 'MAIN_REAL_STUB'
+    sourcePath: 'MAIN_REAL'
   };
 
   const coordinatorOptions: CoordinatorOptions = {
@@ -126,7 +126,7 @@ export async function executeWorkerRealAutoEntry(
     tpStages: params.tpStages,
     gridOrders: params.gridOrders,
     customCorrelationContext: params.customCorrelationContext,
-    sourcePath: 'WORKER_REAL_STUB'
+    sourcePath: 'WORKER_REAL'
   };
 
   const coordinatorOptions: CoordinatorOptions = {

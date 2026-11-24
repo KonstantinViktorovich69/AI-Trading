@@ -2,13 +2,9 @@ import { cleanSymbol, findTickerInMap } from '../utils/symbolUtils.ts';
 import { safeJsonParse } from '../utils/jsonRepair.ts';
 import { normalizeExchangeId } from './activeExchange.ts';
 import { DEFAULT_AI_MODEL } from '../config/aiModels.ts';
-
-function formatPricePrecision(price: number): number {
-  if (!isFinite(price) || price <= 0) return price;
-  if (price < 0.0001) return Number(price.toPrecision(6));
-  if (price < 1) return Number(price.toFixed(6));
-  return Number(price.toFixed(5));
-}
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
+import { getUnifiedTradeClosePnl } from '../quant.ts';
+import { getCostModel } from './costModel.ts';
 
 export interface ExpertAdvisorDependencies {
   getVirtualTrades: () => any[];
@@ -17,6 +13,8 @@ export interface ExpertAdvisorDependencies {
   getGlobalTrueOhlcv: () => Record<string, any>;
   getAiKnowledgeBase: () => any[];
   getVirtualBalance: () => number;
+  setVirtualBalance?: (val: number) => void;
+  saveBalanceDB?: () => Promise<void> | void;
   readLocalDB: () => any;
   saveTradeDB: (trade: any, immediate?: boolean) => Promise<void>;
   emitSignalsUpdated: () => void;
@@ -26,6 +24,8 @@ export interface ExpertAdvisorDependencies {
   executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   runAiGeneration: (params: any) => Promise<{ text?: string }>;
+  commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
+  commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
 }
 
 /**
@@ -92,8 +92,9 @@ export async function executeRuleBasedTradeFallback(
       dcaAmount = Number((maxAllowedAmount - trade.amount).toFixed(2));
     }
 
-    if (triggerDca && dcaAmount >= 1.0 && availableBalance >= dcaAmount) {
+    if (triggerDca && dcaAmount >= 1.0 && deps.getVirtualBalance() >= dcaAmount) {
       let dcaPrice = currentPrice;
+      const isVirtualDca = !(trade as any).isAutoLearning && !trade.isReal;
 
       if (trade.isReal) {
         try {
@@ -112,11 +113,13 @@ export async function executeRuleBasedTradeFallback(
 
       if (triggerDca) {
         const oldEntry = trade.entryPrice;
-        const currentCoins = trade.amount / oldEntry;
+        const oldAmount = Number(trade.amount || 0);
+        const currentCoins = oldAmount / oldEntry;
         const newCoins = dcaAmount / dcaPrice;
-        const totalMargin = trade.amount + dcaAmount;
+        const totalMargin = Number((oldAmount + dcaAmount).toFixed(2));
         const totalCoins = currentCoins + newCoins;
-        const newEntryPrice = totalMargin / totalCoins;
+        const newEntryPrice = totalCoins > 0 ? (totalMargin / totalCoins) : oldEntry;
+        const nextMargin = Number(((trade.margin ?? oldAmount) + dcaAmount).toFixed(2));
 
         if (trade.takeProfit) {
           trade.takeProfit = formatPricePrecision(newEntryPrice * (trade.takeProfit / oldEntry));
@@ -130,6 +133,7 @@ export async function executeRuleBasedTradeFallback(
         (trade as any).dcaAveraged = true;
         (trade as any).dcaBreakEvenPrice = formatPricePrecision(newEntryPrice);
         (trade as any).initialAmount = initialAmount;
+        if (!(trade as any).initialMargin) (trade as any).initialMargin = initialAmount;
         if (trade.tpStages) {
           trade.tpStages.forEach((stage: any) => {
             stage.targetPrice = formatPricePrecision(newEntryPrice * (stage.targetPrice / oldEntry));
@@ -137,7 +141,8 @@ export async function executeRuleBasedTradeFallback(
         }
 
         trade.entryPrice = formatPricePrecision(newEntryPrice);
-        trade.amount = Number(totalMargin.toFixed(2));
+        trade.amount = totalMargin;
+        trade.margin = nextMargin;
         const now = Date.now();
         (trade as any).lastGridTime = now;
         (trade as any).lastAiCheck = now;
@@ -147,7 +152,41 @@ export async function executeRuleBasedTradeFallback(
         trade.aiAdvice = `[Авто-правила Агента №1${quotaTag}] Выполнено усреднение (DCA #${dcaCount + 1}). Вход: $${oldEntry} ➡️ $${trade.entryPrice}. TP смещен к $${trade.takeProfit}.`;
 
         if (!trade.history) trade.history = [];
-        trade.history.push({ time: now, type: 'AVERAGE', price: dcaPrice, amount: dcaAmount, notes: trade.aiAdvice });
+        const dcaHistoryEntry = { time: now, type: 'AVERAGE', price: dcaPrice, amount: dcaAmount, margin: dcaAmount, notes: trade.aiAdvice };
+        trade.history.push(dcaHistoryEntry);
+
+        if (isVirtualDca) {
+          if (deps.commitPaperDcaTx) {
+            const tx = await deps.commitPaperDcaTx({
+              tradeId: trade.id,
+              dcaAmount,
+              correlationId: trade.correlationId,
+              historyEntry: dcaHistoryEntry,
+              updatedTradeFields: {
+                entryPrice: trade.entryPrice,
+                amount: trade.amount,
+                margin: trade.margin,
+                initialAmount: trade.initialAmount,
+                initialMargin: trade.initialMargin,
+                takeProfit: trade.takeProfit,
+                stopLoss: trade.stopLoss,
+                tpStages: trade.tpStages,
+                dcaAveraged: true,
+                dcaBreakEvenPrice: trade.dcaBreakEvenPrice,
+                lastGridTime: now
+              }
+            });
+            if (tx && tx.success) {
+              deps.setVirtualBalance?.(tx.newBalance);
+            } else {
+              deps.setVirtualBalance?.(Number((deps.getVirtualBalance() - dcaAmount).toFixed(2)));
+              await deps.saveBalanceDB?.();
+            }
+          } else {
+            deps.setVirtualBalance?.(Number((deps.getVirtualBalance() - dcaAmount).toFixed(2)));
+            await deps.saveBalanceDB?.();
+          }
+        }
 
         if (trade.isReal) {
           trade.isExchangeSlTpSynced = false;
@@ -208,7 +247,16 @@ export async function executeRuleBasedTradeFallback(
       }
 
       if (!trade.isReal || realExecuted) {
-        trade.amount = Number((trade.amount - closedAmount).toFixed(2));
+        const prevAmount = Number(trade.amount || 0);
+        if (!trade.initialAmount) trade.initialAmount = prevAmount;
+        if (!trade.initialMargin) trade.initialMargin = Number((trade.margin ?? prevAmount).toFixed(2));
+
+        const costModel = getCostModel(deps.getGlobalSettings?.());
+        const partialRes = getUnifiedTradeClosePnl(trade.side, trade.entryPrice, partialClosePrice, closedAmount, trade.leverage || 1, costModel);
+        const isVirtualCredit = !(trade as any).isAutoLearning && !trade.isReal;
+
+        trade.amount = Number(Math.max(0, prevAmount - closedAmount).toFixed(2));
+        trade.margin = trade.amount;
         const now = Date.now();
         (trade as any).lastAiCheck = now;
         (trade as any).lastAiAction = 'PARTIAL_CLOSE';
@@ -217,7 +265,16 @@ export async function executeRuleBasedTradeFallback(
         trade.aiAdvice = `[Авто-правила Агента №1${quotaTag}] Зафиксировано 50% прибыли при PnL +${pnlPct.toFixed(2)}%. СЛ подтянут в безубыток.`;
 
         if (!trade.history) trade.history = [];
-        trade.history.push({ time: now, type: 'CLOSE', price: partialClosePrice, amount: closedAmount, notes: trade.aiAdvice });
+        const partialEntry = {
+          time: now,
+          type: 'CLOSE',
+          price: partialClosePrice,
+          amount: closedAmount,
+          realizedPnlUsd: partialRes.pnlUsd,
+          creditedOnPartial: isVirtualCredit,
+          notes: trade.aiAdvice
+        };
+        trade.history.push(partialEntry);
 
         const bePrice = isShort ? formatPricePrecision(trade.entryPrice * 0.999) : formatPricePrecision(trade.entryPrice * 1.001);
         trade.stopLoss = bePrice;
@@ -225,6 +282,39 @@ export async function executeRuleBasedTradeFallback(
 
         if (trade.tpStages && trade.tpStages[0]) {
           trade.tpStages[0].executed = true;
+        }
+
+        if (isVirtualCredit) {
+          if (deps.commitPaperCloseTx) {
+            const closeRatioFrac = prevAmount > 0 ? Math.min(1, closedAmount / prevAmount) : ratioToClose;
+            const tx = await deps.commitPaperCloseTx({
+              tradeId: trade.id,
+              closeEventId: `PARTIAL_EA_FB_${trade.id}_${now}`,
+              correlationId: trade.correlationId,
+              closeRatio: closeRatioFrac,
+              pnl: partialRes.pnlUsd,
+              isFullClose: false,
+              tradeUpdates: {
+                amount: trade.amount,
+                margin: trade.margin,
+                initialAmount: trade.initialAmount,
+                initialMargin: trade.initialMargin,
+                stopLoss: trade.stopLoss,
+                isProtected: true,
+                tpStages: trade.tpStages,
+                history: trade.history
+              }
+            });
+            if (tx && tx.success) {
+              deps.setVirtualBalance?.(tx.newBalance);
+            } else {
+              deps.setVirtualBalance?.(Number((deps.getVirtualBalance() + closedAmount + partialRes.pnlUsd).toFixed(2)));
+              await deps.saveBalanceDB?.();
+            }
+          } else {
+            deps.setVirtualBalance?.(Number((deps.getVirtualBalance() + closedAmount + partialRes.pnlUsd).toFixed(2)));
+            await deps.saveBalanceDB?.();
+          }
         }
 
         if (trade.isReal) {
@@ -313,8 +403,12 @@ export async function executeRuleBasedTradeFallback(
   }
 
   // 4. RULE-BASED SCALPING TIME-STOP (STAGNATION CHECK)
+  const globalSettings = deps.getGlobalSettings?.() || {};
+  const enableStagnationTimeout = (globalSettings as any).enableStagnationTimeout ?? (globalSettings as any).exitEnableStagnationTimeout ?? true;
+  const configuredStagnationHours = Number((globalSettings as any).timeoutStagnationHours ?? (globalSettings as any).exitTimeoutStagnationHours ?? 8.0);
+  const maxStagnationPnlPct = Number((globalSettings as any).maxStagnationPnlPct ?? (globalSettings as any).exitMaxStagnationPnlPct ?? 0.5);
   const tradeAgeHours = (Date.now() - (trade.openTime || (trade as any).createdAt || Date.now())) / (3600 * 1000);
-  if (trade.mode === 'AUTO' && tradeAgeHours >= 3.5 && pnlPct <= 1.0 && !(trade as any).manualCloseRequested) {
+  if (enableStagnationTimeout && trade.mode === 'AUTO' && tradeAgeHours >= configuredStagnationHours && pnlPct <= maxStagnationPnlPct && !(trade as any).manualCloseRequested) {
     (trade as any).manualCloseRequested = true;
     (trade as any).closeReason = `Тайм-стоп скальпинга: позиция в боковике ${tradeAgeHours.toFixed(1)}ч (PnL: ${pnlPct > 0 ? '+' : ''}${pnlPct.toFixed(2)}%). Высвобождение торгового слота.`;
     (trade as any).closeReasonCode = 'TIMEOUT_SAFETY';
@@ -462,26 +556,157 @@ ${memoryString}
           if (result.action === 'UPDATE_SL' && (result.newSl || result.newTp)) {
             const oldSl = trade.stopLoss;
             const oldTp = trade.takeProfit;
-            if (result.newSl) trade.stopLoss = result.newSl;
-            if (result.newTp) trade.takeProfit = result.newTp;
-            (trade as any).lastAiAction = 'UPDATE_SL';
+            const isShort = trade.side === 'SHORT';
+            let updatedAnyLevel = false;
 
-            if (!trade.history) trade.history = [];
-            trade.history.push({ time: now, type: 'ADJUST_SL_TP', price: trade.stopLoss, amount: trade.takeProfit, notes: result.advice });
-
-            if (trade.isReal) {
-              deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(() => {});
+            if (typeof result.newSl === 'number' && Number.isFinite(result.newSl) && result.newSl > 0) {
+              const candidateSl = formatPricePrecision(result.newSl);
+              const isValidSide = isShort ? candidateSl > currentPrice : candidateSl < currentPrice;
+              const slDistFromEntry = trade.entryPrice > 0 ? Math.abs(candidateSl - trade.entryPrice) / trade.entryPrice : 1;
+              const isNotWideningExisting = !oldSl || oldSl <= 0 || (isShort ? candidateSl <= oldSl : candidateSl >= oldSl);
+              if (isValidSide && (isNotWideningExisting || slDistFromEntry <= 0.025)) {
+                trade.stopLoss = candidateSl;
+                updatedAnyLevel = true;
+                if (isShort ? candidateSl <= trade.entryPrice : candidateSl >= trade.entryPrice) {
+                  trade.isProtected = true;
+                }
+              }
             }
 
-            const telegramText = `🧑‍💼 <b>ИИ-Ведущий Трейдер: Корректировка SL/TP (${trade.symbol})</b>\n\n` +
-              `Стоп-лосс: ${oldSl || 'N/A'} ➡️ <b>${trade.stopLoss}</b>\n` +
-              `Тейк-профит: ${oldTp || 'N/A'} ➡️ <b>${trade.takeProfit}</b>\n\n` +
-              `💬 ${result.advice}`;
-            deps.sendTelegramMessage(telegramText);
+            if (typeof result.newTp === 'number' && Number.isFinite(result.newTp) && result.newTp > 0) {
+              const candidateTp = formatPricePrecision(result.newTp);
+              const isValidSide = isShort ? candidateTp < currentPrice : candidateTp > currentPrice;
+              const tpDistFromEntry = trade.entryPrice > 0 ? Math.abs(candidateTp - trade.entryPrice) / trade.entryPrice : 1;
+              if (isValidSide && tpDistFromEntry <= 0.25) {
+                trade.takeProfit = candidateTp;
+                updatedAnyLevel = true;
+              }
+            }
+
+            if (updatedAnyLevel) {
+              (trade as any).lastAiAction = 'UPDATE_SL';
+              if (!trade.history) trade.history = [];
+              trade.history.push({ time: now, type: 'ADJUST_SL_TP', price: trade.stopLoss, amount: trade.takeProfit, notes: result.advice });
+
+              if (trade.isReal) {
+                deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(() => {});
+              }
+
+              const telegramText = `🧑‍💼 <b>ИИ-Ведущий Трейдер: Корректировка SL/TP (${trade.symbol})</b>\n\n` +
+                `Стоп-лосс: ${oldSl || 'N/A'} ➡️ <b>${trade.stopLoss}</b>\n` +
+                `Тейк-профит: ${oldTp || 'N/A'} ➡️ <b>${trade.takeProfit}</b>\n\n` +
+                `💬 ${result.advice}`;
+              deps.sendTelegramMessage(telegramText);
+            }
+          } else if (result.action === 'PARTIAL_CLOSE' && result.partialCloseRatio && trade.amount >= 5.0) {
+            const ratioToClose = Math.min(0.9, Math.max(0.1, Number(result.partialCloseRatio)));
+            const closedAmount = Number((trade.amount * ratioToClose).toFixed(2));
+            if (closedAmount >= 1.0) {
+              let partialClosePrice = currentPrice;
+              let realExecuted = true;
+              if (trade.isReal) {
+                try {
+                  const resPc = await deps.executeRealPartialCloseOnExchange(trade.symbol, trade.side, ratioToClose);
+                  if (resPc && resPc.success) {
+                    const ord = resPc.data;
+                    if (ord && (ord.average || ord.price)) {
+                      partialClosePrice = ord.average || ord.price;
+                    }
+                  } else {
+                    realExecuted = false;
+                  }
+                } catch {
+                  realExecuted = false;
+                }
+              }
+
+              if (!trade.isReal || realExecuted) {
+                const prevAmount = Number(trade.amount || 0);
+                if (!trade.initialAmount) trade.initialAmount = prevAmount;
+                if (!trade.initialMargin) trade.initialMargin = Number((trade.margin ?? prevAmount).toFixed(2));
+
+                const costModel = getCostModel(globalSettings);
+                const partialRes = getUnifiedTradeClosePnl(trade.side, trade.entryPrice, partialClosePrice, closedAmount, trade.leverage || 1, costModel);
+                const isVirtualCredit = !(trade as any).isAutoLearning && !trade.isReal;
+
+                trade.amount = Number(Math.max(0, prevAmount - closedAmount).toFixed(2));
+                trade.margin = trade.amount;
+                (trade as any).lastAiAction = 'PARTIAL_CLOSE';
+
+                if (pnlPct > 1.0 && !trade.isProtected) {
+                  trade.stopLoss = trade.side === 'SHORT'
+                    ? formatPricePrecision(trade.entryPrice * 0.999)
+                    : formatPricePrecision(trade.entryPrice * 1.001);
+                  trade.isProtected = true;
+                }
+
+                if (!trade.history) trade.history = [];
+                trade.history.push({
+                  time: now,
+                  type: 'CLOSE',
+                  price: partialClosePrice,
+                  amount: closedAmount,
+                  realizedPnlUsd: partialRes.pnlUsd,
+                  creditedOnPartial: isVirtualCredit,
+                  notes: result.advice
+                });
+
+                if (isVirtualCredit) {
+                  if (deps.commitPaperCloseTx) {
+                    const tx = await deps.commitPaperCloseTx({
+                      tradeId: trade.id,
+                      closeEventId: `PARTIAL_AI_${trade.id}_${now}`,
+                      correlationId: trade.correlationId,
+                      closeRatio: prevAmount > 0 ? Math.min(1, closedAmount / prevAmount) : ratioToClose,
+                      pnl: partialRes.pnlUsd,
+                      isFullClose: false,
+                      tradeUpdates: {
+                        amount: trade.amount,
+                        margin: trade.margin,
+                        initialAmount: trade.initialAmount,
+                        initialMargin: trade.initialMargin,
+                        stopLoss: trade.stopLoss,
+                        isProtected: trade.isProtected,
+                        history: trade.history
+                      }
+                    });
+                    if (tx && tx.success) {
+                      deps.setVirtualBalance?.(tx.newBalance);
+                    } else {
+                      deps.setVirtualBalance?.(Number((deps.getVirtualBalance() + closedAmount + partialRes.pnlUsd).toFixed(2)));
+                      await deps.saveBalanceDB?.();
+                    }
+                  } else {
+                    deps.setVirtualBalance?.(Number((deps.getVirtualBalance() + closedAmount + partialRes.pnlUsd).toFixed(2)));
+                    await deps.saveBalanceDB?.();
+                  }
+                }
+
+                if (trade.isReal && trade.stopLoss) {
+                  deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(() => {});
+                }
+
+                deps.sendTelegramMessage(`🧑‍💼 <b>ИИ-Ведущий Трейдер: Частичная фиксация ${(ratioToClose * 100).toFixed(0)}% (${trade.symbol})</b>\n\nЗакрыто маржи: $${closedAmount.toFixed(2)} (PnL: ${partialRes.pnlUsd >= 0 ? '+' : ''}$${partialRes.pnlUsd.toFixed(2)})\nОстаток: $${trade.amount.toFixed(2)}\n\n💬 ${result.advice}`);
+              }
+            }
           } else if (result.action === 'DCA' && result.dcaMultiplier && (globalSettings as any)?.isDcaEnabled !== false) {
-            const dcaMult = Math.min(1.0, Math.max(0.2, result.dcaMultiplier));
-            const dcaAmount = Number((trade.amount * dcaMult).toFixed(2));
-            if (availableBalance >= dcaAmount) {
+            const isShort = trade.side === 'SHORT';
+            const dcaCount = (trade.history || []).filter((h: any) => h.type === 'AVERAGE').length;
+            const lastActionTime = (trade as any).lastGridTime || 0;
+            const cooldownElapsed = lastActionTime === 0 ? true : (now - lastActionTime) >= 120000;
+            const isPriceInSlZone = Boolean(
+              trade.stopLoss && trade.stopLoss > 0 &&
+              ((isShort && currentPrice >= trade.stopLoss * 0.995) || (!isShort && currentPrice <= trade.stopLoss * 1.005))
+            );
+            const initialAmount = (trade as any).initialAmount || (trade.history && trade.history[0]?.amount) || trade.amount;
+            const maxAllowedAmount = Number((initialAmount * 1.5).toFixed(2));
+            const roomLeft = Number(Math.max(0, maxAllowedAmount - trade.amount).toFixed(2));
+            const dcaMult = Math.min(1.0, Math.max(0.2, Number(result.dcaMultiplier)));
+            const dcaAmount = Number(Math.min(trade.amount * dcaMult, roomLeft).toFixed(2));
+            const liveBal = deps.getVirtualBalance();
+            const isVirtualDca = !(trade as any).isAutoLearning && !trade.isReal;
+
+            if (dcaCount < 3 && cooldownElapsed && !isPriceInSlZone && dcaAmount >= 1.0 && (!isVirtualDca || liveBal >= dcaAmount)) {
               let dcaPrice = currentPrice;
               let executedReal = true;
               if (trade.isReal) {
@@ -489,18 +714,83 @@ ${memoryString}
                   const res = await deps.executeRealOpenOnExchange(trade.symbol, trade.side, dcaAmount, trade.leverage);
                   if (res && res.success && res.entryPrice) dcaPrice = res.entryPrice;
                   else executedReal = false;
-                } catch (e) { executedReal = false; }
+                } catch { executedReal = false; }
               }
               if (!trade.isReal || executedReal) {
                 const oldEntry = trade.entryPrice;
-                const totalMargin = trade.amount + dcaAmount;
-                const newEntry = (oldEntry * trade.amount + dcaPrice * dcaAmount) / totalMargin;
+                const oldAmount = Number(trade.amount || 0);
+                const totalMargin = Number((oldAmount + dcaAmount).toFixed(2));
+                const totalCoins = (oldAmount / oldEntry) + (dcaAmount / dcaPrice);
+                const newEntry = totalCoins > 0 ? (totalMargin / totalCoins) : oldEntry;
+                const nextMargin = Number(((trade.margin ?? oldAmount) + dcaAmount).toFixed(2));
+
                 trade.entryPrice = formatPricePrecision(newEntry);
-                trade.amount = Number(totalMargin.toFixed(2));
+                trade.amount = totalMargin;
+                trade.margin = nextMargin;
+                (trade as any).initialAmount = initialAmount;
+                if (!(trade as any).initialMargin) (trade as any).initialMargin = initialAmount;
+                (trade as any).dcaAveraged = true;
+                (trade as any).dcaBreakEvenPrice = trade.entryPrice;
+                (trade as any).lastGridTime = now;
                 (trade as any).lastAiAction = 'DCA';
 
+                if (trade.takeProfit) {
+                  trade.takeProfit = formatPricePrecision(trade.entryPrice * (trade.takeProfit / oldEntry));
+                }
+                if (trade.stopLoss) {
+                  const ratioSl = formatPricePrecision(trade.entryPrice * (trade.stopLoss / oldEntry));
+                  trade.stopLoss = trade.side === 'LONG'
+                    ? Math.max(trade.stopLoss, ratioSl)
+                    : Math.min(trade.stopLoss, ratioSl);
+                }
+                if (trade.tpStages) {
+                  trade.tpStages.forEach((stage: any) => {
+                    if (stage.targetPrice) {
+                      stage.targetPrice = formatPricePrecision(trade.entryPrice * (stage.targetPrice / oldEntry));
+                    }
+                  });
+                }
+
                 if (!trade.history) trade.history = [];
-                trade.history.push({ time: now, type: 'AVERAGE', price: dcaPrice, amount: dcaAmount, notes: result.advice });
+                const dcaHistoryEntry = { time: now, type: 'AVERAGE', price: dcaPrice, amount: dcaAmount, margin: dcaAmount, notes: result.advice };
+                trade.history.push(dcaHistoryEntry);
+
+                if (isVirtualDca) {
+                  if (deps.commitPaperDcaTx) {
+                    const tx = await deps.commitPaperDcaTx({
+                      tradeId: trade.id,
+                      dcaAmount,
+                      correlationId: trade.correlationId,
+                      historyEntry: dcaHistoryEntry,
+                      updatedTradeFields: {
+                        entryPrice: trade.entryPrice,
+                        amount: trade.amount,
+                        margin: trade.margin,
+                        initialAmount: trade.initialAmount,
+                        initialMargin: trade.initialMargin,
+                        takeProfit: trade.takeProfit,
+                        stopLoss: trade.stopLoss,
+                        tpStages: trade.tpStages,
+                        dcaAveraged: true,
+                        dcaBreakEvenPrice: trade.dcaBreakEvenPrice,
+                        lastGridTime: now
+                      }
+                    });
+                    if (tx && tx.success) {
+                      deps.setVirtualBalance?.(tx.newBalance);
+                    } else {
+                      deps.setVirtualBalance?.(Number((liveBal - dcaAmount).toFixed(2)));
+                      await deps.saveBalanceDB?.();
+                    }
+                  } else {
+                    deps.setVirtualBalance?.(Number((liveBal - dcaAmount).toFixed(2)));
+                    await deps.saveBalanceDB?.();
+                  }
+                }
+
+                if (trade.isReal) {
+                  deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(() => {});
+                }
 
                 deps.sendTelegramMessage(`🧑‍💼 <b>ИИ-Ведущий Трейдер: Усреднение DCA (${trade.symbol})</b>\n\nДобавлено: $${dcaAmount} USDT\nНовая точка входа: $${trade.entryPrice}\n\n💬 ${result.advice}`);
               }
@@ -522,7 +812,7 @@ ${memoryString}
         if (!isQuota) {
           console.warn(`[AI-EXPERT-TRADER MODULE EVAL ERROR] ${trade.symbol}:`, err.message || err);
         }
-        await executeRuleBasedTradeFallback(trade, currentPrice, pnlPct, pnlUsd, availableBalance, isQuota, deps);
+        await executeRuleBasedTradeFallback(trade, currentPrice, pnlPct, pnlUsd, deps.getVirtualBalance(), isQuota, deps);
       }
     }
   } catch (e: any) {

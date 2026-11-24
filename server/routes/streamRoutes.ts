@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response, Router } from 'express';
 import { cleanSymbol } from '../utils/symbolUtils.ts';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 import { OWNER_ID } from '../config/owner.ts';
 
 export interface StreamRouterContext {
@@ -9,6 +10,10 @@ export interface StreamRouterContext {
   getSocialSentiment: () => any;
   getVirtualTrades: () => any[];
   getVirtualBalance: () => number;
+  setVirtualBalance?: (bal: number) => void;
+  saveBalanceDB?: () => void;
+  saveTradeDB?: (trade: any) => Promise<void> | void;
+  commitPaperOpenTx?: (params: any) => Promise<any>;
   getProlivPeaks: () => any[];
   getAgentExchangeLogs: () => any[];
   getCachedDB: () => any;
@@ -277,28 +282,39 @@ export function createStreamRouter(ctx: StreamRouterContext): Router {
   router.get('/funding-arbitrage/opportunities', (req: Request, res: Response) => {
     try {
       const opportunities: any[] = [];
-      const fundingRates = ctx.getFundingRates();
+      const fundingRates = ctx.getFundingRates() || {};
       const signalsCache = ctx.getSignalsCache();
       const signals = signalsCache?.data || [];
+      const globalCcxt = ctx.getGlobalCcxtTickers() || {};
+      const wsTickers = ctx.getWsTickers() || {};
+      const weexCcxt = globalCcxt['weex'] || {};
+      const weexWs = wsTickers['Weex'] || wsTickers['weex'] || {};
 
       for (const [symbolKey, rate] of Object.entries(fundingRates)) {
-        const cleanSym = cleanSymbol(symbolKey);
         const fundingRateDecimal = Number(rate);
-        const fundingRatePercent = fundingRateDecimal * 100;
-        const fundingRateApy = fundingRateDecimal * 3 * 365 * 100;
-        const dailyYieldPct = fundingRateDecimal * 3 * 100;
-        const dailyYieldUsd10k = (10000 * dailyYieldPct) / 100;
+        if (!Number.isFinite(fundingRateDecimal) || Math.abs(fundingRateDecimal) < 0.0001) continue;
 
-        const sig = signals.find((s: any) => cleanSymbol(s.symbol || '') === cleanSym);
-        const price = sig?.price || 1.0;
-        const volume24h = sig?.volume || 500000;
+        const cleanSym = cleanSymbol(symbolKey);
+        const absRate = Math.abs(fundingRateDecimal);
+        const fundingRateApy = Number((absRate * 3 * 365 * 100).toFixed(2));
+        const dailyYieldPct = Number((absRate * 3 * 100).toFixed(4));
+        const dailyYieldUsd10k = Number(((10000 * dailyYieldPct) / 100).toFixed(2));
+        const netYield8h = Number((absRate * 100 - 0.10).toFixed(4));
+
+        const sig = signals.find((s: any) => cleanSymbol(s.symbol || s.rawSymbol || '') === cleanSym);
+        const ccxtTicker = ctx.findTickerInMap(symbolKey, weexCcxt) || ctx.findTickerInMap(cleanSym, weexCcxt);
+        const wsTicker = ctx.findTickerInMap(symbolKey, weexWs) || ctx.findTickerInMap(cleanSym, weexWs);
+        const price = Number(ccxtTicker?.last || wsTicker?.last || sig?.price || sig?.close || 0);
+        if (!Number.isFinite(price) || price <= 0) continue;
+
+        const volume24h = Number(ccxtTicker?.quoteVolume || wsTicker?.quoteVolume || sig?.volume24h || sig?.volume || 0);
 
         let strategyType = 'DELTA_NEUTRAL_SPOT_SHORT';
         let strategyName = 'Delta-Neutral Spot + Short';
         let riskLevel = 'LOW';
         let aiRecommendation = 'Стабильный положительный фандинг. Фарминг выплат шортом с хеджем на споте.';
 
-        if (fundingRateDecimal < -0.001) {
+        if (fundingRateDecimal < -0.0005) {
           strategyType = 'FUNDING_SQUEEZE_LONG';
           strategyName = 'Short Squeeze (Лонг 1x-2x)';
           riskLevel = 'MEDIUM';
@@ -320,10 +336,10 @@ export function createStreamRouter(ctx: StreamRouterContext): Router {
           strategyType,
           strategyName,
           riskLevel,
-          netYield8h: Math.abs(fundingRateDecimal) * 100 - 0.07,
+          netYield8h,
           minHoldingHours: 8,
           aiRecommendation,
-          price,
+          price: formatPricePrecision(price),
           volume24h
         });
       }
@@ -341,54 +357,119 @@ export function createStreamRouter(ctx: StreamRouterContext): Router {
   });
 
   // POST /api/funding-arbitrage/execute
-  router.post('/funding-arbitrage/execute', (req: Request, res: Response) => {
+  router.post('/funding-arbitrage/execute', async (req: Request, res: Response) => {
     try {
-      const { symbol, capital = 1000, leverage = 1, strategyType = 'DELTA_NEUTRAL_SPOT_SHORT' } = req.body;
-      if (!symbol) {
+      const { symbol, capital = 1000, leverage = 1, strategyType = 'DELTA_NEUTRAL_SPOT_SHORT' } = req.body || {};
+      if (!symbol || typeof symbol !== 'string') {
         return res.status(400).json({ success: false, error: 'Symbol is required' });
       }
 
       const cleanSym = cleanSymbol(symbol);
-      const fundingRates = ctx.getFundingRates();
-      const rate = fundingRates[cleanSym] || fundingRates[symbol] || 0.0015;
-      const signalsCache = ctx.getSignalsCache();
-      const signals = signalsCache?.data || [];
-      const sig = signals.find((s: any) => cleanSymbol(s.symbol || '') === cleanSym);
-      const entryPrice = sig?.price;
-
-      if (typeof entryPrice !== 'number' || !isFinite(entryPrice) || entryPrice <= 0) {
-        return res.status(400).json({ success: false, error: 'Valid entry price not found for signal' });
+      const fundingRates = ctx.getFundingRates() || {};
+      let resolvedRate: number | undefined;
+      for (const [k, v] of Object.entries(fundingRates)) {
+        if (cleanSymbol(k) === cleanSym && Number.isFinite(Number(v))) {
+          resolvedRate = Number(v);
+          break;
+        }
+      }
+      if (resolvedRate === undefined) {
+        return res.status(400).json({ success: false, error: `Актуальная ставка фандинга для ${cleanSym} не найдена` });
       }
 
+      const globalCcxt = ctx.getGlobalCcxtTickers() || {};
+      const wsTickers = ctx.getWsTickers() || {};
+      const weexCcxt = globalCcxt['weex'] || {};
+      const weexWs = wsTickers['Weex'] || wsTickers['weex'] || {};
+      const signalsCache = ctx.getSignalsCache();
+      const signals = signalsCache?.data || [];
+      const sig = signals.find((s: any) => cleanSymbol(s.symbol || s.rawSymbol || '') === cleanSym);
+      const ccxtTicker = ctx.findTickerInMap(symbol, weexCcxt) || ctx.findTickerInMap(cleanSym, weexCcxt);
+      const wsTicker = ctx.findTickerInMap(symbol, weexWs) || ctx.findTickerInMap(cleanSym, weexWs);
+      const rawEntryPrice = Number(ccxtTicker?.last || wsTicker?.last || sig?.price || sig?.close || 0);
+
+      if (!Number.isFinite(rawEntryPrice) || rawEntryPrice <= 0) {
+        return res.status(400).json({ success: false, error: `Актуальная цена WEEX для ${cleanSym} не найдена` });
+      }
+      const entryPrice = formatPricePrecision(rawEntryPrice);
+
+      const requestedCapital = Number(capital);
+      if (!Number.isFinite(requestedCapital) || requestedCapital < 10) {
+        return res.status(400).json({ success: false, error: 'Минимальный капитал для фарминга — $10' });
+      }
+
+      const virtualBalance = Number(ctx.getVirtualBalance() || 0);
+      if (virtualBalance < requestedCapital) {
+        return res.status(400).json({
+          success: false,
+          error: `Недостаточно виртуального баланса: доступно $${virtualBalance.toFixed(2)}, требуется $${requestedCapital.toFixed(2)}`
+        });
+      }
+
+      const effectiveLeverage = Math.max(1, Math.min(20, Number(leverage) || 1));
+      const marginAmount = Number(requestedCapital.toFixed(2));
       const side = strategyType === 'FUNDING_SQUEEZE_LONG' ? 'LONG' : 'SHORT';
-      const virtualBalance = ctx.getVirtualBalance();
-      const newTrade = {
-        id: `FT-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+      const now = Date.now();
+      const tradeId = `FT-${now}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+      const newTrade: any = {
+        id: tradeId,
         symbol: cleanSym,
         exchange: sig?.exchange || 'weex',
         entryPrice,
-        amount: Math.min(capital, virtualBalance),
-        leverage,
+        amount: marginAmount,
+        initialAmount: marginAmount,
+        margin: marginAmount,
+        initialMargin: marginAmount,
+        leverage: effectiveLeverage,
         side,
         status: 'OPEN',
-        openTime: Date.now(),
+        openTime: now,
         signalAiScore: 95,
-        history: [{ time: Date.now(), type: 'OPEN', price: entryPrice, amount: Math.min(capital, virtualBalance) }],
+        history: [{ time: now, type: 'OPEN', price: entryPrice, amount: marginAmount, margin: marginAmount }],
         mode: 'FUNDING_FARM',
         isFundingFarm: true,
-        fundingRateHarvest: rate,
-        takeProfit: side === 'LONG' ? entryPrice * 1.05 : entryPrice * 0.95,
-        stopLoss: side === 'LONG' ? entryPrice * 0.93 : entryPrice * 1.07,
+        fundingRateHarvest: resolvedRate,
+        takeProfit: formatPricePrecision(side === 'LONG' ? entryPrice * 1.05 : entryPrice * 0.95),
+        stopLoss: formatPricePrecision(side === 'LONG' ? entryPrice * 0.93 : entryPrice * 1.07),
         userId: OWNER_ID
       };
 
+      if (ctx.commitPaperOpenTx) {
+        const tx = await ctx.commitPaperOpenTx({
+          tradeId,
+          entryIntentId: `funding_open_${tradeId}`,
+          correlationId: tradeId,
+          margin: marginAmount,
+          trade: newTrade
+        });
+        if (!tx?.success) {
+          return res.status(400).json({ success: false, error: tx?.error || 'Не удалось зарезервировать маржу для фарминга' });
+        }
+        if (ctx.setVirtualBalance) {
+          ctx.setVirtualBalance(tx.newBalance);
+        }
+      } else {
+        const nextBalance = Number((virtualBalance - marginAmount).toFixed(2));
+        if (ctx.setVirtualBalance) ctx.setVirtualBalance(nextBalance);
+        if (ctx.saveBalanceDB) ctx.saveBalanceDB();
+      }
+
       const virtualTrades = ctx.getVirtualTrades();
-      virtualTrades.unshift(newTrade as any);
+      if (!virtualTrades.some((t: any) => t.id === tradeId)) {
+        virtualTrades.unshift(newTrade);
+      }
+      if (ctx.saveTradeDB) {
+        await ctx.saveTradeDB(newTrade);
+      }
+
+      ctx.streamEmitter.emit('trades_updated');
 
       res.json({
         success: true,
-        message: `Фарминг фандинга по ${cleanSym} успешно запущен`,
-        trade: newTrade
+        message: `Фарминг фандинга по ${cleanSym} успешно запущен ($${marginAmount})`,
+        trade: newTrade,
+        balance: ctx.getVirtualBalance()
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });

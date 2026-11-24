@@ -45,6 +45,8 @@ export interface TradeManagerServiceDependencies {
   getIsCircuitBreakerActive?: () => boolean;
   setIsCircuitBreakerActive?: (val: boolean) => void;
   getApiHealth?: () => Record<string, any>;
+  commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
+  commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
 }
 
 export class TradeManagerService {
@@ -389,7 +391,9 @@ export class TradeManagerService {
       runAiGeneration: this.deps.runAiGeneration,
       fetchGapCandles: this.deps.fetchGapCandles,
       getPublicExchange: this.deps.getPublicExchange,
-      getApiHealth: this.deps.getApiHealth
+      getApiHealth: this.deps.getApiHealth,
+      commitPaperCloseTx: this.deps.commitPaperCloseTx,
+      commitPaperDcaTx: this.deps.commitPaperDcaTx
     };
 
     await manageActiveTrades(deps);

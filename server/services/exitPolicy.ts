@@ -1,5 +1,6 @@
 import type { CloseReasonCode } from './tradeSchema.ts';
 import type { CostModel } from './costModel.ts';
+import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 
 export type ExitActionKind = 'HOLD' | 'MOVE_STOP' | 'PARTIAL_CLOSE' | 'FULL_CLOSE' | 'EMERGENCY_FULL_CLOSE';
 export type ExitDecisionKind = ExitActionKind;
@@ -267,18 +268,17 @@ function _evaluateExitPolicyInternal(
           }
 
           // Calculate lock-in Stop Loss price for previous TP steps
-          const fmtLockSl = (p: number) => p < 0.0001 ? Number(p.toPrecision(6)) : p < 1 ? Number(p.toFixed(6)) : Number(p.toFixed(5));
           let lockSlPrice: number | undefined;
           if (i === 0) { // TP1: move to Breakeven (+0.35% in profit direction to cover fees and lock win)
-            lockSlPrice = fmtLockSl(trade.side === 'SHORT'
+            lockSlPrice = formatPricePrecision(trade.side === 'SHORT'
               ? (trade.entryPrice * 0.9965)
               : (trade.entryPrice * 1.0035));
           } else if (i === 1) { // TP2: lock +1.2% net profit
-            lockSlPrice = fmtLockSl(trade.side === 'SHORT'
+            lockSlPrice = formatPricePrecision(trade.side === 'SHORT'
               ? (trade.entryPrice * 0.988)
               : (trade.entryPrice * 1.012));
           } else if (i === 2) { // TP3: lock +2.2% net profit
-            lockSlPrice = fmtLockSl(trade.side === 'SHORT'
+            lockSlPrice = formatPricePrecision(trade.side === 'SHORT'
               ? (trade.entryPrice * 0.978)
               : (trade.entryPrice * 1.022));
           }
@@ -355,39 +355,64 @@ function _evaluateExitPolicyInternal(
   }
 
   // PRIORITY 7: Protective Trailing Stop Adjustment / Exit
+  const enableTrailingStop = settings.enableTrailingStop ?? true;
   const trailingTriggerPnl = settings.trailingStopTriggerPnlPct ?? 14.0;
   const trailingDistancePct = settings.trailingStopDistancePct ?? 3.0;
 
-  if (peakNetPnlPct >= trailingTriggerPnl) {
-    const calcTrailPrice = trade.side === 'LONG'
-      ? (trade.highestPrice || market.currentPrice) * (1 - trailingDistancePct / 100)
-      : (trade.lowestPrice || market.currentPrice) * (1 + trailingDistancePct / 100);
+  if (enableTrailingStop && peakNetPnlPct >= trailingTriggerPnl) {
+    const safeLev = Math.max(1, trade.leverage || 1);
+    const effectiveTrailRatio = (trailingDistancePct / 100) / safeLev;
+    const feeRate = market.estimatedFeePct !== undefined
+      ? market.estimatedFeePct
+      : (settings?.estimatedFeePct ?? (settings?.costModel ? settings.costModel.feeRatePerSide : 0.0006));
+    const slippage = market.estimatedSlippagePct !== undefined
+      ? market.estimatedSlippagePct
+      : (settings?.estimatedSlippagePct ?? (settings?.costModel ? settings.costModel.slippageRoundTrip : 0.0004));
+    const roundTripCostRatio = feeRate * 2 + slippage;
+
+    const rawTrailPrice = trade.side === 'LONG'
+      ? (trade.highestPrice || market.currentPrice) * (1 - effectiveTrailRatio)
+      : (trade.lowestPrice || market.currentPrice) * (1 + effectiveTrailRatio);
+
+    let calcTrailPrice = rawTrailPrice;
+    if (peakNetPnlPct > 0 && trade.entryPrice > 0) {
+      const beFloor = trade.side === 'LONG'
+        ? trade.entryPrice * (1 + roundTripCostRatio + 0.0002)
+        : trade.entryPrice * (1 - roundTripCostRatio - 0.0002);
+      calcTrailPrice = trade.side === 'LONG'
+        ? Math.max(rawTrailPrice, beFloor)
+        : Math.min(rawTrailPrice, beFloor);
+    }
 
     // If current market price breached through the trailing stop level:
     const isTrailBreached = trade.side === 'LONG'
       ? market.currentPrice <= calcTrailPrice
       : market.currentPrice >= calcTrailPrice;
 
+    const formattedTrail = formatPricePrecision(calcTrailPrice);
+    const formattedTrailStr = formatPriceStr(formattedTrail);
     if (isTrailBreached) {
-      diagnostics.exitClass = 'TRAILING_STOP_HIT';
-      return {
-        kind: 'FULL_CLOSE',
-        reasonCode: 'TRAILING_STOP',
-        reasonText: `Сработал скользящий трейлинг-стоп на отметке $${market.currentPrice} (пик: +${peakNetPnlPct.toFixed(2)}%, трейлинг: $${calcTrailPrice.toFixed(5)})`,
-        peakNetPnlPct,
-        currentNetPnlPct: netPnlPct,
-        diagnostics
-      };
-    }
-
-    // If current stop loss is below/above trailing stop, update stop loss
-    if (!trade.stopLoss || (trade.side === 'LONG' && calcTrailPrice > trade.stopLoss) || (trade.side === 'SHORT' && calcTrailPrice < trade.stopLoss)) {
-      diagnostics.trailingStopPrice = Number(calcTrailPrice.toFixed(5));
+      if (netPnlPct >= minNormalAutoCloseThreshold) {
+        diagnostics.exitClass = 'TRAILING_STOP_HIT';
+        return {
+          kind: 'FULL_CLOSE',
+          reasonCode: 'TRAILING_STOP',
+          reasonText: `Сработал скользящий трейлинг-стоп на отметке $${market.currentPrice} (пик: +${peakNetPnlPct.toFixed(2)}%, трейлинг: $${formattedTrailStr})`,
+          peakNetPnlPct,
+          currentNetPnlPct: netPnlPct,
+          diagnostics
+        };
+      } else {
+        diagnostics.trailingBlockedByMinPnlThreshold = true;
+      }
+    } else if (!trade.stopLoss || (trade.side === 'LONG' && calcTrailPrice > trade.stopLoss) || (trade.side === 'SHORT' && calcTrailPrice < trade.stopLoss)) {
+      // Only move stop loss when calcTrailPrice is strictly on the protective side of currentPrice (!isTrailBreached)
+      diagnostics.trailingStopPrice = formattedTrail;
       return {
         kind: 'MOVE_STOP',
         reasonCode: 'TRAILING_STOP',
-        reasonText: `Перенос трейлинг стопа на $${calcTrailPrice.toFixed(5)} при пике +${peakNetPnlPct.toFixed(2)}%`,
-        newStopLoss: Number(calcTrailPrice.toFixed(5)),
+        reasonText: `Перенос трейлинг стопа на $${formattedTrailStr} при пике +${peakNetPnlPct.toFixed(2)}%`,
+        newStopLoss: formattedTrail,
         peakNetPnlPct,
         currentNetPnlPct: netPnlPct,
         diagnostics

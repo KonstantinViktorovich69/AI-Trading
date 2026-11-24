@@ -14,20 +14,7 @@ import type { GapCandleResult } from './gapCandleFetcher.ts';
 import { scheduleLearningCellsRecompute } from './learningCellService.ts';
 import { scheduleModelV2RetrainIfNeeded } from './quantModelV2.ts';
 import { resolveActiveExchange } from './activeExchange.ts';
-
-function formatPricePrecision(p: number): number {
-  if (!p || !Number.isFinite(p) || p <= 0) return p;
-  if (p < 0.0001) return Number(p.toPrecision(6));
-  if (p < 1) return Number(p.toFixed(6));
-  return Number(p.toFixed(5));
-}
-
-function formatPriceStr(p?: number): string {
-  if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) return 'N/A';
-  if (p < 0.0001) return p.toPrecision(6);
-  if (p < 1) return p.toFixed(6);
-  return p.toFixed(5);
-}
+import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 
 const lastAlivePersistMap = new Map<string, number>();
 
@@ -66,6 +53,8 @@ export interface VirtualTradeEngineDependencies {
   fetchGapCandles?: (exchange: any, symbol: string, fromTs: number, toTs: number) => Promise<GapCandleResult>;
   getPublicExchange?: () => any;
   getApiHealth?: () => Record<string, any>;
+  commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
+  commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
 }
 
 let lastWeekCheckTime = 0;
@@ -404,6 +393,22 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
       trade.gapReplayNoHit = true;
     }
 
+    // Update Stop-Loss anti-wick timer BEFORE canonical exit evaluation so 1-tick wicks do not bypass slViolationSeconds
+    const requiredSlSeconds = trade.isReal ? 25 : 5;
+    if (trade.stopLoss && trade.stopLoss > 0) {
+      let isSlExceededBeforeEval = false;
+      if (trade.side === 'SHORT' && currentPrice >= trade.stopLoss) {
+        isSlExceededBeforeEval = true;
+      } else if (trade.side === 'LONG' && currentPrice <= trade.stopLoss) {
+        isSlExceededBeforeEval = true;
+      }
+      if (isSlExceededBeforeEval) {
+        trade.slViolationSeconds = (trade.slViolationSeconds || 0) + 1;
+      } else {
+        trade.slViolationSeconds = 0;
+      }
+    }
+
     // Canonical Deterministic Exit Policy Evaluation
     const exitPolicyConfig = buildExitPolicyConfig(globalSettings, trade);
     const canonicalExitDecision = evaluateExitPolicy(
@@ -437,9 +442,13 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     );
 
     if ((canonicalExitDecision.kind === 'FULL_CLOSE' || canonicalExitDecision.kind === 'EMERGENCY_FULL_CLOSE') && !shouldClose) {
-      shouldClose = true;
-      reason = canonicalExitDecision.reasonText;
-      (trade as any).closeReasonCode = canonicalExitDecision.reasonCode;
+      if (canonicalExitDecision.reasonCode === 'STOP_LOSS' && (trade.slViolationSeconds || 0) < requiredSlSeconds) {
+        // Hold through temporary 1-tick wick until anti-wick confirmation duration elapses
+      } else {
+        shouldClose = true;
+        reason = canonicalExitDecision.reasonText;
+        (trade as any).closeReasonCode = canonicalExitDecision.reasonCode;
+      }
     } else if (canonicalExitDecision.kind === 'PARTIAL_CLOSE' && !shouldClose) {
       const stageIdx = canonicalExitDecision.stageIndex ?? 0;
       const ratioToClose = canonicalExitDecision.closeRatio ?? 0.25;
@@ -492,13 +501,63 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
         if (trade.tpStages && trade.tpStages[stageIdx]) {
           trade.tpStages[stageIdx].executed = true;
         }
-        trade.amount = Number((trade.amount - closedAmount).toFixed(2));
+        const prevAmount = Number(trade.amount || 0);
+        if (!trade.initialAmount) trade.initialAmount = prevAmount;
+        if (!trade.initialMargin) trade.initialMargin = Number((trade.margin ?? prevAmount).toFixed(2));
+
+        const partialCostModel = getCostModel(globalSettings);
+        const partialRes = getUnifiedTradeClosePnl(trade.side, trade.entryPrice, partialClosePrice, closedAmount, trade.leverage, partialCostModel);
+        const isVirtualCredit = !(trade as any).isAutoLearning && !trade.isReal;
+
+        trade.amount = Number(Math.max(0, prevAmount - closedAmount).toFixed(2));
+        trade.margin = trade.amount;
         if (!trade.history) trade.history = [];
-        trade.history.push({ time: Date.now(), type: 'CLOSE' as any, price: partialClosePrice, amount: closedAmount });
+        const partialHistoryEntry = {
+          time: Date.now(),
+          type: 'CLOSE' as any,
+          price: partialClosePrice,
+          amount: closedAmount,
+          realizedPnlUsd: partialRes.pnlUsd,
+          creditedOnPartial: isVirtualCredit
+        };
+        trade.history.push(partialHistoryEntry);
 
         if (canonicalExitDecision.newStopLoss) {
           trade.stopLoss = canonicalExitDecision.newStopLoss;
           trade.isProtected = true;
+        }
+
+        if (isVirtualCredit) {
+          if (deps.commitPaperCloseTx) {
+            const closeRatioFrac = prevAmount > 0 ? Math.min(1, closedAmount / prevAmount) : ratioToClose;
+            const tx = await deps.commitPaperCloseTx({
+              tradeId: trade.id,
+              closeEventId: `PARTIAL_WD_${trade.id}_S${stageIdx}_${Date.now()}`,
+              correlationId: trade.correlationId,
+              closeRatio: closeRatioFrac,
+              pnl: partialRes.pnlUsd,
+              isFullClose: false,
+              tradeUpdates: {
+                amount: trade.amount,
+                margin: trade.margin,
+                initialAmount: trade.initialAmount,
+                initialMargin: trade.initialMargin,
+                tpStages: trade.tpStages,
+                stopLoss: trade.stopLoss,
+                isProtected: trade.isProtected,
+                history: trade.history
+              }
+            });
+            if (tx && tx.success) {
+              deps.setVirtualBalance(tx.newBalance);
+            } else {
+              deps.setVirtualBalance(Number((deps.getVirtualBalance() + closedAmount + partialRes.pnlUsd).toFixed(2)));
+              deps.saveBalanceDB();
+            }
+          } else {
+            deps.setVirtualBalance(Number((deps.getVirtualBalance() + closedAmount + partialRes.pnlUsd).toFixed(2)));
+            deps.saveBalanceDB();
+          }
         }
 
         if (trade.isReal) {
@@ -531,11 +590,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
         const rawBe = trade.side === 'SHORT'
           ? (trade.entryPrice * 0.9995)
           : (trade.entryPrice * 1.0005);
-        const breakevenPrice = rawBe < 0.0001
-          ? Number(rawBe.toPrecision(6))
-          : rawBe < 1
-          ? Number(rawBe.toFixed(6))
-          : Number(rawBe.toFixed(5));
+        const breakevenPrice = formatPricePrecision(rawBe);
         trade.stopLoss = breakevenPrice;
         trade.isProtected = true;
         (trade as any).dcaBreakEvenSet = true;
@@ -583,45 +638,56 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     // Progressive Trailing Break-Even Ladder
     if (!shouldClose) {
       const currentProtLevel = (trade as any).protectionLevel || 0;
+      const safeLev = Math.max(1, Number(trade.leverage || 1));
       if (pnlNow >= 6.0 && currentProtLevel < 1) {
-        const lockProfitPrice = trade.side === 'SHORT'
-          ? trade.entryPrice * (1 - (2.0 / trade.leverage) / 100)
-          : trade.entryPrice * (1 + (2.0 / trade.leverage) / 100);
-        trade.stopLoss = formatPricePrecision(lockProfitPrice);
-        trade.isProtected = true;
+        const lockProfitPrice = formatPricePrecision(trade.side === 'SHORT'
+          ? trade.entryPrice * (1 - (2.0 / safeLev) / 100)
+          : trade.entryPrice * (1 + (2.0 / safeLev) / 100));
+        const isBetterSl = !trade.stopLoss || trade.stopLoss <= 0 || (
+          trade.side === 'SHORT' ? lockProfitPrice < trade.stopLoss : lockProfitPrice > trade.stopLoss
+        );
         (trade as any).protectionLevel = 1;
-        deps.saveTradeDB(trade, true);
-        if (trade.isReal) {
-          deps.sendTelegramMessage(`🛡️ <b>[Adaptive Watchdog - Tier 1] Locking Profits</b>\n\nМонета: <b>${trade.symbol}</b>\nПрофит: +${pnlNow.toFixed(2)}%\nНовый SL (Защита +2% прибыли): $${formatPriceStr(trade.stopLoss)}`);
-          if (deps.setRealTradeSlTpOnExchange) {
-            deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(err => {
-              console.log('[WATCHDOG TIER1 SL SYNC ERR]:', err.message);
-            });
+        if (isBetterSl) {
+          trade.stopLoss = lockProfitPrice;
+          trade.isProtected = true;
+          deps.saveTradeDB(trade, true);
+          if (trade.isReal) {
+            deps.sendTelegramMessage(`🛡️ <b>[Adaptive Watchdog - Tier 1] Locking Profits</b>\n\nМонета: <b>${trade.symbol}</b>\nПрофит: +${pnlNow.toFixed(2)}%\nНовый SL (Защита +2% прибыли): $${formatPriceStr(trade.stopLoss)}`);
+            if (deps.setRealTradeSlTpOnExchange) {
+              deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(err => {
+                console.log('[WATCHDOG TIER1 SL SYNC ERR]:', err.message);
+              });
+            }
           }
+          hasChanges = true;
         }
-        hasChanges = true;
       } else if (pnlNow >= 12.0 && currentProtLevel < 2) {
-        const lockProfitPrice = trade.side === 'SHORT'
-          ? trade.entryPrice * (1 - (5.0 / trade.leverage) / 100)
-          : trade.entryPrice * (1 + (5.0 / trade.leverage) / 100);
-        trade.stopLoss = formatPricePrecision(lockProfitPrice);
-        trade.isProtected = true;
+        const lockProfitPrice = formatPricePrecision(trade.side === 'SHORT'
+          ? trade.entryPrice * (1 - (5.0 / safeLev) / 100)
+          : trade.entryPrice * (1 + (5.0 / safeLev) / 100));
+        const isBetterSl = !trade.stopLoss || trade.stopLoss <= 0 || (
+          trade.side === 'SHORT' ? lockProfitPrice < trade.stopLoss : lockProfitPrice > trade.stopLoss
+        );
         (trade as any).protectionLevel = 2;
-        deps.saveTradeDB(trade, true);
-        if (trade.isReal) {
-          deps.sendTelegramMessage(`🛡️ <b>[Adaptive Watchdog - Tier 2] Locking High Profits</b>\n\nМонета: <b>${trade.symbol}</b>\nПрофит: +${pnlNow.toFixed(2)}%\nНовый SL (Защита +5% прибыли): $${formatPriceStr(trade.stopLoss)}`);
-          if (deps.setRealTradeSlTpOnExchange) {
-            deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(err => {
-              console.log('[WATCHDOG TIER2 SL SYNC ERR]:', err.message);
-            });
+        if (isBetterSl) {
+          trade.stopLoss = lockProfitPrice;
+          trade.isProtected = true;
+          deps.saveTradeDB(trade, true);
+          if (trade.isReal) {
+            deps.sendTelegramMessage(`🛡️ <b>[Adaptive Watchdog - Tier 2] Locking High Profits</b>\n\nМонета: <b>${trade.symbol}</b>\nПрофит: +${pnlNow.toFixed(2)}%\nНовый SL (Защита +5% прибыли): $${formatPriceStr(trade.stopLoss)}`);
+            if (deps.setRealTradeSlTpOnExchange) {
+              deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(err => {
+                console.log('[WATCHDOG TIER2 SL SYNC ERR]:', err.message);
+              });
+            }
           }
+          hasChanges = true;
         }
-        hasChanges = true;
       }
     }
 
-    // Stop Loss check
-    if (trade.stopLoss && trade.stopLoss > 0) {
+    // Stop Loss trigger check (slViolationSeconds already incremented once above before canonical exit evaluation)
+    if (trade.stopLoss && trade.stopLoss > 0 && !shouldClose) {
       let isSlExceeded = false;
       if (trade.side === 'SHORT' && currentPrice >= trade.stopLoss) {
         isSlExceeded = true;
@@ -629,18 +695,10 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
         isSlExceeded = true;
       }
 
-      if (isSlExceeded) {
-        if (!trade.slViolationSeconds) trade.slViolationSeconds = 0;
-        trade.slViolationSeconds++;
-        const requiredSeconds = trade.isReal ? 25 : 5;
-
-        if (trade.slViolationSeconds >= requiredSeconds && !shouldClose) {
-          shouldClose = true;
-          reason = `Stop Loss Hit at ${currentPrice} (SL was ${trade.stopLoss})`;
-          (trade as any).closeReasonCode = 'STOP_LOSS';
-        }
-      } else {
-        trade.slViolationSeconds = 0;
+      if (isSlExceeded && (trade.slViolationSeconds || 0) >= requiredSlSeconds) {
+        shouldClose = true;
+        reason = `Stop Loss Hit at ${currentPrice} (SL was ${trade.stopLoss})`;
+        (trade as any).closeReasonCode = 'STOP_LOSS';
       }
     }
 
@@ -685,7 +743,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     const tradeCreatedTime = trade.openTime || (trade as any).createdAt || Date.now();
     const tradeAgeHours = (Date.now() - tradeCreatedTime) / (3600 * 1000);
     const configuredStagnationHours = exitPolicyConfig.timeoutStagnationHours ?? 8.0;
-    const maxStagnationPnlPct = exitPolicyConfig.maxStagnationPnlPct ?? 1.0;
+    const maxStagnationPnlPct = exitPolicyConfig.maxStagnationPnlPct ?? 0.5;
     if (exitPolicyConfig.enableStagnationTimeout !== false && tradeAgeHours >= configuredStagnationHours && pnlNow <= maxStagnationPnlPct && !shouldClose) {
       shouldClose = true;
       reason = `Тайм-стоп скальпинга: позиция в боковике ${tradeAgeHours.toFixed(1)}ч (PnL: ${pnlNow > 0 ? '+' : ''}${pnlNow.toFixed(2)}%). Закрытие для высвобождения торгового слота.`;
@@ -752,13 +810,14 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
                 }
 
                 if (!isRocketPump) {
-                  nextGrid.executed = true;
-                  (trade as any).lastGridTime = Date.now();
-
                   let dcaPrice = nextGrid.price;
                   let executedSuccessfully = true;
+                  const isVirtualDca = !(trade as any).isAutoLearning && !trade.isReal;
 
-                  if (trade.isReal) {
+                  if (isVirtualDca && deps.getVirtualBalance() < orderAmount) {
+                    console.log(`[WATCHDOG VIRTUAL DCA SKIPPED] Insufficient balance (${deps.getVirtualBalance().toFixed(2)} < ${orderAmount.toFixed(2)}) for ${trade.symbol}`);
+                    executedSuccessfully = false;
+                  } else if (trade.isReal) {
                     try {
                       console.log(`[WATCHDOG REAL DCA] Triggering grid average on exchange for ${trade.symbol}...`);
                       const res = await deps.executeRealOpenOnExchange(trade.symbol, trade.side, orderAmount, trade.leverage);
@@ -776,14 +835,21 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
                   }
 
                   if (executedSuccessfully) {
+                    nextGrid.executed = true;
+                    (trade as any).lastGridTime = Date.now();
+
                     const oldEntry = trade.entryPrice;
                     const oldAmount = trade.amount;
-                    const newAmount = oldAmount + orderAmount;
-                    const newEntry = (oldEntry * oldAmount + dcaPrice * orderAmount) / newAmount;
+                    const newAmount = Number((oldAmount + orderAmount).toFixed(2));
+                    const totalCoins = (oldAmount / oldEntry) + (orderAmount / dcaPrice);
+                    const newEntry = totalCoins > 0 ? (newAmount / totalCoins) : oldEntry;
+                    const newMargin = Number(((trade.margin ?? oldAmount) + orderAmount).toFixed(2));
 
                     trade.entryPrice = formatPricePrecision(newEntry);
-                    trade.amount = Number(newAmount.toFixed(2));
+                    trade.amount = newAmount;
+                    trade.margin = newMargin;
                     (trade as any).initialAmount = initialAmount;
+                    if (!(trade as any).initialMargin) (trade as any).initialMargin = initialAmount;
                     (trade as any).dcaAveraged = true;
                     (trade as any).dcaBreakEvenPrice = trade.entryPrice;
 
@@ -811,7 +877,42 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
                     }
 
                     if (!trade.history) trade.history = [];
-                    trade.history.push({ time: Date.now(), type: 'AVERAGE', price: dcaPrice, amount: orderAmount });
+                    const dcaHistoryEntry = { time: Date.now(), type: 'AVERAGE', price: dcaPrice, amount: orderAmount, margin: orderAmount };
+                    trade.history.push(dcaHistoryEntry);
+
+                    if (isVirtualDca) {
+                      if (deps.commitPaperDcaTx) {
+                        const tx = await deps.commitPaperDcaTx({
+                          tradeId: trade.id,
+                          dcaAmount: orderAmount,
+                          correlationId: trade.correlationId,
+                          historyEntry: dcaHistoryEntry,
+                          updatedTradeFields: {
+                            entryPrice: trade.entryPrice,
+                            amount: trade.amount,
+                            margin: trade.margin,
+                            initialAmount: trade.initialAmount,
+                            initialMargin: trade.initialMargin,
+                            takeProfit: trade.takeProfit,
+                            stopLoss: trade.stopLoss,
+                            tpStages: trade.tpStages,
+                            gridOrders: trade.gridOrders,
+                            dcaAveraged: true,
+                            dcaBreakEvenPrice: trade.dcaBreakEvenPrice,
+                            lastGridTime: trade.lastGridTime
+                          }
+                        });
+                        if (tx && tx.success) {
+                          deps.setVirtualBalance(tx.newBalance);
+                        } else {
+                          deps.setVirtualBalance(Number((deps.getVirtualBalance() - orderAmount).toFixed(2)));
+                          deps.saveBalanceDB();
+                        }
+                      } else {
+                        deps.setVirtualBalance(Number((deps.getVirtualBalance() - orderAmount).toFixed(2)));
+                        deps.saveBalanceDB();
+                      }
+                    }
 
                     if (trade.isReal) {
                       trade.isExchangeSlTpSynced = false;
@@ -896,10 +997,13 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
       trade.notes = reason;
 
       if (!trade.history) trade.history = [];
-      trade.history.push({ time: Date.now(), type: 'CLOSE', price: finalClosePrice, amount: trade.amount });
-
+      const hadPriorCreditedPartials = trade.history.some((h: any) => h.type === 'CLOSE' && h.creditedOnPartial);
       const costModel = getCostModel(globalSettings);
       const takerCostModel = getShadowTakerCostModel(costModel);
+      const finalSliceRes = getUnifiedTradeClosePnl(trade.side, trade.entryPrice, finalClosePrice, trade.amount, trade.leverage, costModel);
+
+      trade.history.push({ time: Date.now(), type: 'CLOSE', price: finalClosePrice, amount: trade.amount, realizedPnlUsd: finalSliceRes.pnlUsd });
+
       let totalPnlUsd = 0;
       let totalGrossPnlUsd = 0;
       let totalFeeUsd = 0;
@@ -936,10 +1040,40 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
       (trade as any).outcome = totalPnlPercent > 0 ? 1 : 0;
 
       if (!(trade as any).isAutoLearning && !trade.isReal) {
-        const tradeMargin = (trade as any).margin || (trade as any).initialMargin || (initialTradeAmount ? initialTradeAmount / (trade.leverage || 1) : 0);
-        const newBal = Number((deps.getVirtualBalance() + tradeMargin + totalPnlUsd).toFixed(2));
-        deps.setVirtualBalance(newBal);
-        deps.saveBalanceDB();
+        const remainingMargin = Number(((trade as any).margin ?? trade.amount ?? 0).toFixed(2));
+        const pnlToCredit = hadPriorCreditedPartials ? finalSliceRes.pnlUsd : totalPnlUsd;
+        if (deps.commitPaperCloseTx) {
+          const tx = await deps.commitPaperCloseTx({
+            tradeId: trade.id,
+            closeEventId: `WD_CLOSE_${trade.id}`,
+            correlationId: trade.correlationId,
+            closeRatio: 1.0,
+            pnl: pnlToCredit,
+            isFullClose: true,
+            tradeUpdates: {
+              status: 'CLOSED',
+              closeTime: trade.closeTime,
+              closePrice: trade.closePrice,
+              pnl: trade.pnl,
+              pnlPercent: trade.pnlPercent,
+              closeReason: trade.closeReason,
+              notes: trade.notes,
+              history: trade.history
+            },
+            historyEntry: trade
+          });
+          if (tx && tx.success) {
+            deps.setVirtualBalance(tx.newBalance);
+          } else {
+            const newBal = Number((deps.getVirtualBalance() + remainingMargin + pnlToCredit).toFixed(2));
+            deps.setVirtualBalance(newBal);
+            deps.saveBalanceDB();
+          }
+        } else {
+          const newBal = Number((deps.getVirtualBalance() + remainingMargin + pnlToCredit).toFixed(2));
+          deps.setVirtualBalance(newBal);
+          deps.saveBalanceDB();
+        }
       }
 
       // Update Knowledge Base Statistics (Skipped if trade was affected by downtime gap or perTradeRuleLearning is false)
@@ -1103,13 +1237,20 @@ PnL %: ${trade.pnlPercent?.toFixed(2)}% (${trade.pnl?.toFixed(2)} USDT)
           try {
             const isLoss = (trade.pnlPercent || 0) < 0;
             const features = (trade as any).features || [];
-            const entryRsiNum = typeof features[1] === 'number' ? features[1] + 50 : 50;
-            const filterInd = isLoss && entryRsiNum > 65 ? 'rsi' : (isLoss ? 'volume' : 'change24h');
-            const filterCond = filterInd === 'rsi' ? 'gt' : (filterInd === 'volume' ? 'lt' : 'gt');
-            const filterVal = filterInd === 'rsi' ? 68 : (filterInd === 'volume' ? 1.0 : 4.0);
+            const isV2Long = trade.side === 'LONG' && (trade as any).featuresVersion === 2;
+            const entryRsiNum = typeof features[1] === 'number'
+              ? (isV2Long ? 50 - features[1] : 50 + features[1])
+              : 50;
+            const isOverboughtLoss = isLoss && trade.side === 'SHORT' && entryRsiNum > 65;
+            const isOversoldLoss = isLoss && trade.side === 'LONG' && entryRsiNum < 35;
+            const filterInd = (isOverboughtLoss || isOversoldLoss) ? 'rsi' : (isLoss ? 'volume' : 'change24h');
+            const filterCond = isOversoldLoss ? 'lt' : (filterInd === 'volume' ? 'lt' : 'gt');
+            const filterVal = isOversoldLoss ? 32 : (isOverboughtLoss ? 68 : (filterInd === 'volume' ? 1.0 : 4.0));
             const filterAct = isLoss ? 'penalty' : 'bonus';
             const advice = isLoss
-              ? `Избегать входов в ${trade.side} при экстремальной перекупленности и затухании объема.`
+              ? (trade.side === 'LONG'
+                ? 'Избегать входов в LONG без подтвержденного разворота и при затухании объема.'
+                : 'Избегать входов в SHORT при экстремальном импульсе против позиции и затухании объема.')
               : `Успешное исполнение ${trade.side} по тренду с подтверждением объема.`;
 
             trade.aiEvaluation = trade.aiEvaluation || advice;
@@ -1118,7 +1259,7 @@ PnL %: ${trade.pnlPercent?.toFixed(2)}% (${trade.pnl?.toFixed(2)} USDT)
             if (perTradeRuleLearning) {
               const fallbackRule: any = {
                 id: `al_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-                agent: 'SCANNER',
+                agent: trade.side === 'LONG' ? 'LONG_SCANNER' : 'SCANNER',
                 text: `[Авто-Обучение | ${trade.symbol} | PnL ${trade.pnlPercent?.toFixed(1)}%] ${advice}`,
                 impact: isLoss ? -12 : 8,
                 successRate: isLoss ? 0.20 : 0.85,

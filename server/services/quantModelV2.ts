@@ -1,9 +1,15 @@
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { isCleanLearningTrade, netReturnPct } from './learningCells.ts';
 import { computeQuantFeaturesV2 } from './quantFeaturesV2.ts';
 
-const MODEL_V2_FILE = path.resolve(process.cwd(), 'data/quant-model-v2.json');
+function getModelV2FilePath(): string {
+  if (typeof process !== 'undefined' && (process.env.VITEST !== undefined || process.env.NODE_ENV === 'test')) {
+    return path.join(os.tmpdir(), 'ai-trading-test', 'quant-model-v2.json');
+  }
+  return path.resolve(process.cwd(), 'data/quant-model-v2.json');
+}
 
 export interface QuantModelV2Metrics {
   auc: number;
@@ -30,8 +36,8 @@ let cachedModelV2: QuantModelV2State | null = null;
 let lastTrainCount = 0;
 let retrainDebounceTimer: NodeJS.Timeout | null = null;
 
-function ensureDataDir(): void {
-  const dir = path.dirname(MODEL_V2_FILE);
+function ensureDataDir(filePath: string): void {
+  const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -40,7 +46,7 @@ function ensureDataDir(): void {
 }
 
 function writeAtomicJson(filePath: string, data: any): void {
-  ensureDataDir();
+  ensureDataDir(filePath);
   const tmpPath = `${filePath}.tmp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
@@ -54,9 +60,10 @@ function writeAtomicJson(filePath: string, data: any): void {
 }
 
 function loadSavedModelV2(): QuantModelV2State | null {
+  const filePath = getModelV2FilePath();
   try {
-    if (fs.existsSync(MODEL_V2_FILE)) {
-      const raw = fs.readFileSync(MODEL_V2_FILE, 'utf-8');
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         return parsed as QuantModelV2State;
@@ -230,7 +237,7 @@ export function trainQuantModelV2(trades: any[]): QuantModelV2State {
       accepted: false
     };
     cachedModelV2 = insufficientState;
-    writeAtomicJson(MODEL_V2_FILE, insufficientState);
+    writeAtomicJson(getModelV2FilePath(), insufficientState);
     return insufficientState;
   }
 
@@ -330,7 +337,7 @@ export function trainQuantModelV2(trades: any[]): QuantModelV2State {
 
   cachedModelV2 = resultState;
   lastTrainCount = eligible.length;
-  writeAtomicJson(MODEL_V2_FILE, resultState);
+  writeAtomicJson(getModelV2FilePath(), resultState);
 
   return resultState;
 }

@@ -36,4 +36,13 @@ describe('SystemMetricsCollector', () => {
 
     collector.dispose();
   });
+
+  it('measures finite non-negative event loop lag', async () => {
+    const collector = new SystemMetricsCollector();
+    await new Promise((r) => setTimeout(r, 35));
+    const lag = collector.getEventLoopLagMs();
+    expect(Number.isFinite(lag)).toBe(true);
+    expect(lag).toBeGreaterThanOrEqual(0);
+    collector.dispose();
+  });
 });

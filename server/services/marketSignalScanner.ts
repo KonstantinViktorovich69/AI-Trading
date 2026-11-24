@@ -671,6 +671,12 @@ export async function executeUpdateSignalsCache(ctx: MarketSignalScannerContext)
         baseScore = Math.max(50, baseScore - blockLocks.length * 8);
       }
 
+      const bullRejects = signalSide === 'SHORT' && marketRegime === 'TREND_UP' && trueRsi < 65 && !isActualSweepConfirmed;
+      const bearRejects = signalSide === 'LONG' && marketRegime === 'TREND_DOWN' && trueRsi > 35 && !isActualSweepConfirmed;
+      const bullNeutralHold = signalSide === 'SHORT' && !bullRejects;
+      const bearNeutralHold = signalSide === 'LONG' && !bearRejects;
+      const abstentionScore = Math.min(85, Math.max(60, baseScore - 10));
+
       // Генерация DecisionTrace для полного логирования факторов принятия решения
       const trace = DecisionTraceService.buildTrace({
         symbol: symbolWithSlash,
@@ -689,6 +695,13 @@ export async function executeUpdateSignalsCache(ctx: MarketSignalScannerContext)
           bosChoch: isActualSweepConfirmed && (wicks.topPct >= 0.35 || wicks.bottomPct >= 0.35),
           liquiditySweep: isActualSweepConfirmed
         },
+        agentWeights: {
+          scout: 1.0,
+          bull: bullNeutralHold ? 0.2 : 1.0,
+          bear: bearNeutralHold ? 0.2 : 1.0,
+          risk: 1.2,
+          liquidity: 1.0
+        },
         rawAgentScores: {
           scout: {
             score: baseScore,
@@ -698,24 +711,24 @@ export async function executeUpdateSignalsCache(ctx: MarketSignalScannerContext)
           bull: {
             score: signalSide === 'LONG'
               ? baseScore
-              : (marketRegime === 'TREND_UP' && trueRsi < 65 && !isActualSweepConfirmed ? 75 : Math.max(50, 100 - baseScore)),
+              : (bullRejects ? 75 : (signalSide === 'SHORT' ? abstentionScore : 50)),
             reason: signalSide === 'LONG'
               ? `Бычий импульс с RSI ${trueRsi.toFixed(1)}`
-              : (marketRegime === 'TREND_UP' && trueRsi < 65 && !isActualSweepConfirmed ? 'Сильное восходящее давление покупателей' : 'Покупательские импульсы иссякли (сопротивление покупателей отсутствует)'),
+              : (bullRejects ? 'Сильное восходящее давление покупателей' : 'Покупательские импульсы иссякли (сопротивление покупателей отсутствует)'),
             vote: signalSide === 'LONG'
               ? 'APPROVE_LONG'
-              : (marketRegime === 'TREND_UP' && trueRsi < 65 && !isActualSweepConfirmed ? 'REJECT' : 'HOLD')
+              : (bullRejects ? 'REJECT' : 'HOLD')
           },
           bear: {
             score: signalSide === 'SHORT'
               ? baseScore
-              : (marketRegime === 'TREND_DOWN' && trueRsi > 35 && !isActualSweepConfirmed ? 75 : Math.max(50, 100 - baseScore)),
+              : (bearRejects ? 75 : (signalSide === 'LONG' ? abstentionScore : 50)),
             reason: signalSide === 'SHORT'
               ? `Медвежий сетап: фитиль ${(wicks.topPct * 100).toFixed(1)}%`
-              : (marketRegime === 'TREND_DOWN' && trueRsi > 35 && !isActualSweepConfirmed ? 'Активное давление продавцов без признаков разворота' : 'Продажи иссякли (давление продавцов отсутствует)'),
+              : (bearRejects ? 'Активное давление продавцов без признаков разворота' : 'Продажи иссякли (давление продавцов отсутствует)'),
             vote: signalSide === 'SHORT'
               ? 'APPROVE_SHORT'
-              : (marketRegime === 'TREND_DOWN' && trueRsi > 35 && !isActualSweepConfirmed ? 'REJECT' : 'HOLD')
+              : (bearRejects ? 'REJECT' : 'HOLD')
           },
           liquidity: {
             score: isActualSweepConfirmed ? 90 : 65,
@@ -725,7 +738,9 @@ export async function executeUpdateSignalsCache(ctx: MarketSignalScannerContext)
           risk: {
             score: blockLocks.length === 0 ? 85 : Math.max(35, 75 - blockLocks.length * 15),
             reason: blockLocks.length === 0 ? 'Риск-фильтры пройдены успешно' : `Предупреждения/Блокировки: ${blockLocks.join(', ')}`,
-            vote: blockLocks.length === 0 ? (signalSide === 'SHORT' ? 'APPROVE_SHORT' : (signalSide === 'LONG' ? 'APPROVE_LONG' : 'HOLD')) : 'REJECT'
+            vote: blockLocks.length === 0
+              ? (signalSide === 'SHORT' ? 'APPROVE_SHORT' : (signalSide === 'LONG' ? 'APPROVE_LONG' : 'HOLD'))
+              : ((blockLocks.length >= 2 || blockLocks.some(b => b === 'Blacklist' || b === 'Late' || b === 'Sweep/Wick')) ? 'REJECT' : 'HOLD')
           }
         },
         blockLocks,
@@ -812,6 +827,9 @@ export async function executeUpdateSignalsCache(ctx: MarketSignalScannerContext)
         },
         smartLimitTarget: signalSide === 'SHORT' ? tickerPrice * 1.002 : (signalSide === 'LONG' ? tickerPrice * 0.998 : tickerPrice),
         volumeSpike,
+        riseFromLow: Number(riseFromLow.toFixed(2)),
+        dropFromHigh: Number(dropFromHigh.toFixed(2)),
+        dropFromRecentHigh: Number(dropFromRecentHigh.toFixed(2)),
         isLiquiditySweep: isLiquiditySweepConfirmed,
         timestamp: Date.now()
       });

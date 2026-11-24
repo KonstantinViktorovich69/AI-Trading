@@ -1,4 +1,5 @@
 import { Exchange } from 'ccxt';
+import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { logStructured } from '../utils/logger.ts';
 
 export interface PingHistoryEntry {
@@ -8,7 +9,7 @@ export interface PingHistoryEntry {
 
 export class SystemMetricsCollector {
   private serverEventLoopLagMs = 0;
-  private lastLoopCheck = Date.now();
+  private loopHistogram: IntervalHistogram | null = null;
   private loopIntervalTimer: NodeJS.Timeout | null = null;
 
   private currentExchangePingMs = 50;
@@ -21,17 +22,43 @@ export class SystemMetricsCollector {
     this.startEventLoopLagMonitor();
   }
 
-  // 1. High-Resolution Event Loop Lag Monitor
+  // 1. High-Resolution Event Loop Lag Monitor via perf_hooks
   private startEventLoopLagMonitor() {
-    this.lastLoopCheck = Date.now();
-    this.loopIntervalTimer = setInterval(() => {
-      const now = Date.now();
-      this.serverEventLoopLagMs = Math.max(0, now - this.lastLoopCheck - 150);
-      this.lastLoopCheck = now;
-    }, 150);
+    const resolutionMs = 20;
+    try {
+      this.loopHistogram = monitorEventLoopDelay({ resolution: resolutionMs });
+      this.loopHistogram.enable();
+      this.loopIntervalTimer = setInterval(() => {
+        this.sampleAndResetHistogram(resolutionMs);
+      }, 15000);
+      if (this.loopIntervalTimer.unref) this.loopIntervalTimer.unref();
+    } catch {
+      let lastLoopCheck = Date.now();
+      this.loopIntervalTimer = setInterval(() => {
+        const now = Date.now();
+        this.serverEventLoopLagMs = Math.max(0, now - lastLoopCheck - 150);
+        lastLoopCheck = now;
+      }, 150);
+      if (this.loopIntervalTimer.unref) this.loopIntervalTimer.unref();
+    }
+  }
+
+  private sampleAndResetHistogram(resolutionMs = 20) {
+    if (!this.loopHistogram) return;
+    const meanNs = Number(this.loopHistogram.mean);
+    if (Number.isFinite(meanNs) && meanNs > 0) {
+      this.serverEventLoopLagMs = Number(Math.max(0, meanNs / 1e6 - resolutionMs).toFixed(2));
+    }
+    this.loopHistogram.reset();
   }
 
   public getEventLoopLagMs(): number {
+    if (this.loopHistogram) {
+      const meanNs = Number(this.loopHistogram.mean);
+      if (Number.isFinite(meanNs) && meanNs > 0) {
+        return Number(Math.max(0, meanNs / 1e6 - 20).toFixed(2));
+      }
+    }
     return this.serverEventLoopLagMs;
   }
 
@@ -118,6 +145,10 @@ export class SystemMetricsCollector {
   public dispose() {
     if (this.loopIntervalTimer) clearInterval(this.loopIntervalTimer);
     if (this.pingIntervalTimer) clearInterval(this.pingIntervalTimer);
+    if (this.loopHistogram) {
+      try { this.loopHistogram.disable(); } catch {}
+      this.loopHistogram = null;
+    }
     this.activeExecutionLocks.clear();
   }
 }

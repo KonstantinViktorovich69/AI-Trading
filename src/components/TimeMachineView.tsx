@@ -57,14 +57,14 @@ export const TimeMachineView: React.FC = () => {
   const [analyses, setAnalyses] = useState<TradeAnalysisSample[]>([]);
   const [selectedTrade, setSelectedTrade] = useState<TradeAnalysisSample | null>(null);
   const [isApplying, setIsApplying] = useState<boolean>(false);
-  const [appliedMessage, setAppliedMessage] = useState<string | null>(null);
+  const [appliedStatus, setAppliedStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const fetchSummary = async () => {
     setLoading(true);
     try {
       const res = await fetch('/api/time-machine/summary');
       const data = await res.json();
-      if (data.success && data.data) {
+      if (res.ok && data.success && data.data) {
         setSummary(data.data);
         if (data.analysesSample && Array.isArray(data.analysesSample)) {
           setAnalyses(data.analysesSample);
@@ -72,9 +72,12 @@ export const TimeMachineView: React.FC = () => {
             setSelectedTrade(data.analysesSample[0]);
           }
         }
+      } else {
+        setAppliedStatus({ type: 'error', text: data?.error || `Ошибка загрузки Машины времени (HTTP ${res.status})` });
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to load Time Machine summary:', e);
+      setAppliedStatus({ type: 'error', text: `Ошибка сети: ${e?.message || e}` });
     } finally {
       setLoading(false);
     }
@@ -86,20 +89,22 @@ export const TimeMachineView: React.FC = () => {
 
   const handleApplyLearnings = async () => {
     setIsApplying(true);
-    setAppliedMessage(null);
+    setAppliedStatus(null);
     try {
       const res = await fetch('/api/time-machine/apply-learnings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
-      const data = await res.json();
-      if (data.success) {
-        setAppliedMessage(data.message || 'Уроки успешно применены в базу знаний!');
-        setTimeout(() => setAppliedMessage(null), 6000);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setAppliedStatus({ type: 'success', text: data.message || 'Уроки успешно применены в базу знаний!' });
+        setTimeout(() => setAppliedStatus(null), 6000);
+      } else {
+        setAppliedStatus({ type: 'error', text: data?.error || `Отклонено сервером (HTTP ${res.status})` });
       }
     } catch (e: any) {
       console.error('Failed to apply learnings:', e);
-      setAppliedMessage(`Ошибка применения: ${e?.message || e}`);
+      setAppliedStatus({ type: 'error', text: `Ошибка применения: ${e?.message || e}` });
     } finally {
       setIsApplying(false);
     }
@@ -161,10 +166,20 @@ export const TimeMachineView: React.FC = () => {
         </div>
       </div>
 
-      {appliedMessage && (
-        <div className="p-3 bg-emerald-950/60 border border-emerald-500/30 rounded-lg text-xs text-emerald-300 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{appliedMessage}</span>
+      {appliedStatus && (
+        <div
+          className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
+            appliedStatus.type === 'success'
+              ? 'bg-emerald-950/60 border-emerald-500/30 text-emerald-300'
+              : 'bg-rose-950/60 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          {appliedStatus.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>{appliedStatus.text}</span>
         </div>
       )}
 

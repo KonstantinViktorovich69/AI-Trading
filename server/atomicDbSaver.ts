@@ -405,15 +405,19 @@ export class AtomicStateStore {
       const backupPath = `${this.filePath}.bak_${Date.now()}`;
       fs.copyFileSync(this.filePath, backupPath);
 
-      // Also maintain a backup in data/backups/
-      try {
-        const dataBackupDir = path.join(process.cwd(), 'data', 'backups');
-        if (!fs.existsSync(dataBackupDir)) {
-          fs.mkdirSync(dataBackupDir, { recursive: true });
-        }
-        const dataBackupFile = path.join(dataBackupDir, `${path.basename(this.filePath)}.bak_latest.json`);
-        fs.copyFileSync(this.filePath, dataBackupFile);
-      } catch {}
+      // Also maintain a backup in data/backups/ for production state stores only
+      const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST !== undefined;
+      const baseNameForBackup = path.basename(this.filePath);
+      if (!isTestEnv && (baseNameForBackup === 'database.json' || baseNameForBackup === 'settings.json')) {
+        try {
+          const dataBackupDir = path.join(process.cwd(), 'data', 'backups');
+          if (!fs.existsSync(dataBackupDir)) {
+            fs.mkdirSync(dataBackupDir, { recursive: true });
+          }
+          const dataBackupFile = path.join(dataBackupDir, `${baseNameForBackup}.bak_latest.json`);
+          fs.copyFileSync(this.filePath, dataBackupFile);
+        } catch {}
+      }
 
       const dir = path.dirname(this.filePath);
       const baseName = path.basename(this.filePath);

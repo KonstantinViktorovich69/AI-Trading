@@ -300,7 +300,7 @@ export function evaluateStrategySignal(ctx: StrategyContext): SignalDecision {
     if (intentSide === 'SHORT') {
       patternResult = analyzeShortScalpPatterns(
         ctx.price, ctx.high, ctx.low, ctx.open, ctx.vwap, ctx.sar,
-        ctx.change24h || 0, ctx.volume24h, ctx.avgVolume || 100000
+        ctx.change24h || 0, ctx.volume24h, ctx.avgVolume || 100000, ctx.rsi
       );
       if (!patternResult || patternResult.signalType === 'NEUTRAL') {
         if (ctx.sar > ctx.price || ctx.price < ctx.vwap) {

@@ -1,6 +1,8 @@
 import express from 'express';
 import type { Request, Response, Router } from 'express';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 import { calculateSMA, calculateEMA, calculateRSI } from '../quant.ts';
+import { cleanSymbol as normalizeCleanSymbol, findTickerInMap } from '../utils/symbolUtils.ts';
 
 export interface MarketRouterContext {
   getSignalsCache: () => any;
@@ -164,21 +166,31 @@ export function createMarketRouter(ctx: MarketRouterContext): Router {
       const opportunities: any[] = [];
       const signalsCache = ctx.getSignalsCache();
       const signals = signalsCache?.data || [];
-      const fundingRates = ctx.getFundingRates();
-      
+      const fundingRates = ctx.getFundingRates() || {};
+      const globalCcxt = ctx.getGlobalCcxtTickers ? (ctx.getGlobalCcxtTickers() || {}) : {};
+      const wsTickers = ctx.getWsTickers ? (ctx.getWsTickers() || {}) : {};
+      const weexCcxt = globalCcxt['weex'] || {};
+      const weexWs = wsTickers['Weex'] || wsTickers['weex'] || {};
+
       for (const [key, rate] of Object.entries<number>(fundingRates)) {
-        if (!rate || isNaN(rate) || Math.abs(rate) < 0.0001) continue;
-        
-        const cleanSymbol = key.replace(/[\/:]/g, '').toUpperCase();
-        const sig = signals.find((s: any) => s.symbol === cleanSymbol || s.symbol === key);
-        const price = sig?.price || sig?.close || 1.0;
-        const volume24h = sig?.volume24h || sig?.volume || 100000;
-        
         const fundingRateDecimal = Number(rate);
-        const fundingRateApy = Math.abs(fundingRateDecimal) * 3 * 365 * 100;
-        const dailyYieldPct = Math.abs(fundingRateDecimal) * 3 * 100;
-        const dailyYieldUsd10k = (10000 * dailyYieldPct) / 100;
-        
+        if (!Number.isFinite(fundingRateDecimal) || Math.abs(fundingRateDecimal) < 0.0001) continue;
+
+        const cleanSym = normalizeCleanSymbol(key);
+        const sig = signals.find((s: any) => normalizeCleanSymbol(s.symbol || s.rawSymbol || '') === cleanSym);
+        const ccxtTicker = findTickerInMap(key, weexCcxt) || findTickerInMap(cleanSym, weexCcxt);
+        const wsTicker = findTickerInMap(key, weexWs) || findTickerInMap(cleanSym, weexWs);
+
+        const price = Number(ccxtTicker?.last || wsTicker?.last || sig?.price || sig?.close || 0);
+        if (!Number.isFinite(price) || price <= 0) continue;
+
+        const volume24h = Number(ccxtTicker?.quoteVolume || wsTicker?.quoteVolume || sig?.volume24h || sig?.volume || 0);
+        const absRate = Math.abs(fundingRateDecimal);
+        const fundingRateApy = Number((absRate * 3 * 365 * 100).toFixed(2));
+        const dailyYieldPct = Number((absRate * 3 * 100).toFixed(4));
+        const dailyYieldUsd10k = Number(((10000 * dailyYieldPct) / 100).toFixed(2));
+        const netYield8h = Number((absRate * 100 - 0.10).toFixed(4));
+
         let strategyType = 'DELTA_NEUTRAL_SPOT_SHORT';
         let strategyName = 'Спот Покупка + Шорт 1x';
         let riskLevel = 'LOW';
@@ -197,7 +209,7 @@ export function createMarketRouter(ctx: MarketRouterContext): Router {
         }
 
         opportunities.push({
-          symbol: cleanSymbol,
+          symbol: cleanSym,
           exchange: sig?.exchange || 'weex',
           fundingRate: fundingRateDecimal,
           fundingRateApy,
@@ -206,10 +218,10 @@ export function createMarketRouter(ctx: MarketRouterContext): Router {
           strategyType,
           strategyName,
           riskLevel,
-          netYield8h: Math.abs(fundingRateDecimal) * 100 - 0.07,
+          netYield8h,
           minHoldingHours: 8,
           aiRecommendation,
-          price,
+          price: formatPricePrecision(price),
           volume24h
         });
       }
@@ -347,8 +359,8 @@ export function createMarketRouter(ctx: MarketRouterContext): Router {
         symbol: realSymbol,
         price: currentPrice,
         rsi: Number(rsi.toFixed(2)),
-        sma20: Number(sma.toFixed(5)),
-        ema20: Number(ema.toFixed(5)),
+        sma20: formatPricePrecision(sma),
+        ema20: formatPricePrecision(ema),
         score,
         recommendation,
         support: localSupport,

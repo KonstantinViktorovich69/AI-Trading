@@ -6,6 +6,7 @@ import { getCostModel, getShadowTakerCostModel } from '../services/costModel.ts'
 import { isEntryPaused } from '../services/entryGate.ts';
 import { evaluateEvidenceGate } from '../services/evidenceGate.ts';
 import { resolveEvidenceTrades } from '../services/tradeArchive.ts';
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 export interface PaperTradeRouterContext {
   getVirtualTrades: () => any[];
@@ -45,6 +46,9 @@ export interface PaperTradeRouterContext {
   saveKnowledgeDB?: (rule: any) => Promise<void> | void;
   getGlobalTrueOhlcv?: () => Record<string, any>;
   getApiHealth?: () => Record<string, any>;
+  commitPaperOpenTx?: (params: { tradeId: string; entryIntentId: string; correlationId: string; margin: number; trade: any; initialBalanceFallback?: number }) => Promise<any>;
+  commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
+  commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
 }
 
 export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
@@ -380,10 +384,10 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
         return res.status(400).json({ success: false, error: 'Invalid margin or leverage value' });
       }
 
-      const requiredMargin = Number((finalAmount / Math.max(1, Number(finalLeverage || 1))).toFixed(2));
+      const requiredMargin = Number(finalAmount.toFixed(2));
       const currentBalance = ctx.getVirtualBalance();
       if (!isAutoLearning && !isReal && requiredMargin > currentBalance) {
-        console.log(`[DEBUG] Trade rejected: Insufficient balance. Need margin ${requiredMargin} (Amount ${finalAmount} / Lev ${finalLeverage}), have ${currentBalance}`);
+        console.log(`[DEBUG] Trade rejected: Insufficient balance. Need margin ${requiredMargin}, have ${currentBalance}`);
         ctx.log400('/api/paper-trade/open', `Insufficient: margin=${requiredMargin}, bal=${currentBalance}`);
         return res.status(400).json({ success: false, error: `Недостаточно средств. Требуемая маржа: $${requiredMargin.toFixed(2)}, ваш баланс: $${currentBalance.toFixed(2)}` });
       }
@@ -487,21 +491,10 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
          }
          
          if (side === 'SHORT') {
-            finalEntryPrice = Number((finalEntryPrice * (1 - slippagePercent)).toFixed(5));
+            finalEntryPrice = formatPricePrecision(finalEntryPrice * (1 - slippagePercent));
          } else {
-            finalEntryPrice = Number((finalEntryPrice * (1 + slippagePercent)).toFixed(5));
+            finalEntryPrice = formatPricePrecision(finalEntryPrice * (1 + slippagePercent));
          }
-      }
-
-      let updatedBalance = ctx.getVirtualBalance();
-      if (!isAutoLearning && !isReal) {
-        if (requiredMargin <= updatedBalance) {
-           updatedBalance = Number((updatedBalance - requiredMargin).toFixed(2));
-           ctx.setVirtualBalance(updatedBalance);
-        } else {
-           console.log(`[MANUAL OPEN] Virtual Balance too low to deduct ($${updatedBalance.toFixed(2)}), keeping open status.`);
-        }
-        ctx.saveBalanceDB();
       }
 
       const effectiveSide = (side || 'SHORT').toUpperCase();
@@ -520,8 +513,8 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
       if (!finalStopLoss || finalStopLoss <= 0 || isSlWrongSide || slDistPct > maxAllowedSlPct) {
         const clampedPct = (slDistPct > maxAllowedSlPct) ? maxAllowedSlPct : defaultSlPct;
         finalStopLoss = effectiveSide === 'SHORT'
-          ? Number((finalEntryPrice * (1 + clampedPct)).toFixed(5))
-          : Number((finalEntryPrice * (1 - clampedPct)).toFixed(5));
+          ? formatPricePrecision(finalEntryPrice * (1 + clampedPct))
+          : formatPricePrecision(finalEntryPrice * (1 - clampedPct));
         console.log(`[SL STRUCTURAL CLAMP] Corrected stopLoss for ${symbol} (${effectiveSide}) from ${stopLoss} to $${finalStopLoss} (${(clampedPct * 100).toFixed(1)}%)`);
       }
 
@@ -529,9 +522,9 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
       let finalTpStages = tpStages;
       if (!finalTpStages || !Array.isArray(finalTpStages) || finalTpStages.length === 0) {
         const dir = effectiveSide === 'SHORT' ? -1 : 1;
-        const tp1Price = Number((finalEntryPrice * (1 + dir * 0.010)).toFixed(5));
-        const tp2Price = Number((finalEntryPrice * (1 + dir * 0.020)).toFixed(5));
-        const tp3Price = Number((finalEntryPrice * (1 + dir * 0.032)).toFixed(5));
+        const tp1Price = formatPricePrecision(finalEntryPrice * (1 + dir * 0.010));
+        const tp2Price = formatPricePrecision(finalEntryPrice * (1 + dir * 0.020));
+        const tp3Price = formatPricePrecision(finalEntryPrice * (1 + dir * 0.032));
         finalTpStages = [
           { targetPrice: tp1Price, targetPercent: 1.0, closeRatio: 0.35, executed: false },
           { targetPrice: tp2Price, targetPercent: 2.0, closeRatio: 0.35, executed: false },
@@ -584,8 +577,34 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
          newTrade.betaSnapshot = { ...ctx.getModelWeights() };
       }
 
+      if (!isAutoLearning && !isReal) {
+        if (ctx.commitPaperOpenTx) {
+          const entryIntentId = `manual_open_${tradeId}`;
+          const tx = await ctx.commitPaperOpenTx({
+            tradeId,
+            entryIntentId,
+            correlationId: tradeId,
+            margin: requiredMargin,
+            trade: newTrade,
+            initialBalanceFallback: ctx.getVirtualBalance()
+          });
+          if (!tx || !tx.success) {
+            return res.status(400).json({
+              success: false,
+              error: tx?.error || `Недостаточно средств. Требуемая маржа: $${requiredMargin.toFixed(2)}, ваш баланс: $${ctx.getVirtualBalance().toFixed(2)}`
+            });
+          }
+          ctx.setVirtualBalance(tx.newBalance);
+          newTrade.stateRevision = tx.stateRevision;
+        } else {
+          const updatedBalance = Number((ctx.getVirtualBalance() - requiredMargin).toFixed(2));
+          ctx.setVirtualBalance(updatedBalance);
+          ctx.saveBalanceDB();
+        }
+      }
+
       virtualTrades.push(newTrade);
-      ctx.saveTradeDB(newTrade);
+      await ctx.saveTradeDB(newTrade);
       console.log(`[PAPER-TRADE] Opened trade ${tradeId} for ${symbol}`);
       res.json({ success: true, data: newTrade, balance: ctx.getVirtualBalance() });
       
@@ -605,8 +624,8 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
   });
 
   // POST /api/paper-trade/close (router is mounted at /api)
-  router.post('/paper-trade/close', (req: Request, res: Response) => {
-    handleTradeClose(req, res, ctx);
+  router.post('/paper-trade/close', async (req: Request, res: Response) => {
+    await handleTradeClose(req, res, ctx);
   });
 
   // POST /api/paper-trade/mode
@@ -634,7 +653,7 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
   });
 
   // POST /api/paper-trade/average
-  router.post('/paper-trade/average', (req: Request, res: Response) => {
+  router.post('/paper-trade/average', async (req: Request, res: Response) => {
     const { id, price, amount, isGrid } = req.body;
     const virtualTrades = ctx.getVirtualTrades();
     const trade = virtualTrades.find(t => t.id === id);
@@ -652,42 +671,67 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
       return res.status(400).json({ success: false, error: 'Invalid average amount' });
     }
 
-    const tradeLeverage = Math.max(1, Number(trade.leverage || 1));
-    const requiredDcaMargin = Number((amount / tradeLeverage).toFixed(2));
+    const requiredDcaMargin = Number(Number(amount).toFixed(2));
     const curBal = ctx.getVirtualBalance();
-    if (!(trade as any).isAutoLearning && requiredDcaMargin > curBal) {
+    if (!(trade as any).isAutoLearning && !trade.isReal && requiredDcaMargin > curBal) {
       return res.status(400).json({ success: false, error: `Недостаточно средств. Требуемая маржа: $${requiredDcaMargin.toFixed(2)}, ваш баланс: $${curBal.toFixed(2)}` });
     }
-    
-    if (!(trade as any).isAutoLearning) {
+
+    const oldAmount = Number(trade.amount || 0);
+    if (!trade.initialAmount) trade.initialAmount = oldAmount;
+    if (!trade.initialMargin) trade.initialMargin = Number((trade.margin ?? oldAmount).toFixed(2));
+
+    const currentCoins = trade.entryPrice > 0 ? (oldAmount / trade.entryPrice) : 0;
+    const newCoins = requiredDcaMargin / finalPrice;
+    const totalMargin = Number((oldAmount + requiredDcaMargin).toFixed(2));
+    const totalCoins = currentCoins + newCoins;
+    const nextEntryPrice = totalCoins > 0 ? formatPricePrecision(totalMargin / totalCoins) : trade.entryPrice;
+    const nextMargin = Number(((trade.margin ?? oldAmount) + requiredDcaMargin).toFixed(2));
+    const dcaHistoryEntry = { time: Date.now(), type: 'AVERAGE', price: finalPrice, amount: requiredDcaMargin, margin: requiredDcaMargin };
+
+    if (!(trade as any).isAutoLearning && !trade.isReal && ctx.commitPaperDcaTx) {
+      const tx = await ctx.commitPaperDcaTx({
+        tradeId: trade.id,
+        dcaAmount: requiredDcaMargin,
+        correlationId: trade.correlationId,
+        historyEntry: dcaHistoryEntry,
+        updatedTradeFields: {
+          entryPrice: nextEntryPrice,
+          amount: totalMargin,
+          margin: nextMargin,
+          initialAmount: trade.initialAmount,
+          initialMargin: trade.initialMargin
+        }
+      });
+      if (!tx || !tx.success) {
+        return res.status(400).json({ success: false, error: tx?.error || 'Insufficient virtual balance for DCA' });
+      }
+      ctx.setVirtualBalance(tx.newBalance);
+    } else if (!(trade as any).isAutoLearning && !trade.isReal) {
       ctx.setVirtualBalance(Number((curBal - requiredDcaMargin).toFixed(2)));
       ctx.saveBalanceDB();
     }
-    const currentCoins = trade.amount / trade.entryPrice;
-    const newCoins = amount / finalPrice;
-    const totalMargin = trade.amount + amount;
-    const totalCoins = currentCoins + newCoins;
-    trade.entryPrice = totalMargin / totalCoins;
+
+    trade.entryPrice = nextEntryPrice;
     trade.amount = totalMargin;
-    trade.margin = Number(((trade.margin || (trade.amount / tradeLeverage)) + requiredDcaMargin).toFixed(2));
-    trade.initialMargin = trade.margin;
+    trade.margin = nextMargin;
     if (!trade.history) trade.history = [];
-    trade.history.push({ time: Date.now(), type: 'AVERAGE', price: finalPrice, amount, margin: requiredDcaMargin });
+    trade.history.push(dcaHistoryEntry);
     if (isGrid && trade.gridOrders) {
       const pendingGrid = trade.gridOrders.find((g: any) => !g.executed && ((trade.side === 'SHORT' && finalPrice >= g.price) || (trade.side === 'LONG' && finalPrice <= g.price)));
       if (pendingGrid) pendingGrid.executed = true;
       if (trade.isReal) {
-        ctx.sendTelegramMessage(`🤖 <b>AI Manager: Executed DCA</b>\n\nSymbol: ${trade.symbol}\nPrice: $${finalPrice}\nAmount: $${amount}`);
+        ctx.sendTelegramMessage(`🤖 <b>AI Manager: Executed DCA</b>\n\nSymbol: ${trade.symbol}\nPrice: $${finalPrice}\nAmount: $${requiredDcaMargin}`);
       }
     }
-    ctx.saveTradeDB(trade);
-    res.json({ success: true, data: trade });
+    await ctx.saveTradeDB(trade);
+    res.json({ success: true, data: trade, balance: ctx.getVirtualBalance() });
   });
 
   return router;
 }
 
-function handleTradeClose(req: Request, res: Response, ctx: PaperTradeRouterContext) {
+async function handleTradeClose(req: Request, res: Response, ctx: PaperTradeRouterContext) {
   const { id, closePrice, feedback, notes, aiEvaluation } = req.body;
   
   if (!id) {
@@ -741,28 +785,87 @@ function handleTradeClose(req: Request, res: Response, ctx: PaperTradeRouterCont
   
   if (aiEvaluation) trade.aiEvaluation = aiEvaluation;
   if (!trade.history) trade.history = [];
-  
-  trade.history.push({ time: Date.now(), type: 'CLOSE', price: actualClosePrice, amount: trade.amount });
-  
+  const hadPriorCreditedPartials = trade.history.some((h: any) => h.type === 'CLOSE' && h.creditedOnPartial);
+
   const costModel = getCostModel(ctx.getGlobalSettings ? ctx.getGlobalSettings() : undefined);
   const takerCostModel = getShadowTakerCostModel(costModel);
-  const { pnlUsd, grossPnlUsd, feeUsd, slippageUsd } = ctx.getUnifiedTradeClosePnl(trade.side, trade.entryPrice, actualClosePrice, trade.amount, trade.leverage, costModel);
-  const takerRes = ctx.getUnifiedTradeClosePnl(trade.side, trade.entryPrice, actualClosePrice, trade.amount, trade.leverage, takerCostModel);
-  
-  trade.pnl = pnlUsd;
-  trade.pnlPercent = (trade.pnl / trade.amount) * 100;
-  trade.grossPnlUsd = grossPnlUsd;
-  trade.feeUsd = feeUsd;
-  trade.slippageUsd = slippageUsd;
+  const finalSliceRes = ctx.getUnifiedTradeClosePnl(trade.side, trade.entryPrice, actualClosePrice, trade.amount, trade.leverage, costModel);
+
+  trade.history.push({
+    time: Date.now(),
+    type: 'CLOSE',
+    price: actualClosePrice,
+    amount: trade.amount,
+    realizedPnlUsd: finalSliceRes.pnlUsd
+  });
+
+  let totalPnlUsd = 0;
+  let totalGrossPnlUsd = 0;
+  let totalFeeUsd = 0;
+  let totalSlippageUsd = 0;
+  let totalTakerPnlUsd = 0;
+  const initialTradeAmount = trade.initialAmount || trade.amount;
+  if (!trade.initialAmount) {
+    trade.initialAmount = initialTradeAmount;
+  }
+
+  for (const h of trade.history) {
+    if (h.type === 'CLOSE') {
+      const sliceRes = ctx.getUnifiedTradeClosePnl(trade.side, trade.entryPrice, h.price, h.amount, trade.leverage, costModel);
+      totalPnlUsd += sliceRes.pnlUsd;
+      totalGrossPnlUsd += (sliceRes.grossPnlUsd ?? 0);
+      totalFeeUsd += (sliceRes.feeUsd ?? 0);
+      totalSlippageUsd += (sliceRes.slippageUsd ?? 0);
+      const takerSliceRes = ctx.getUnifiedTradeClosePnl(trade.side, trade.entryPrice, h.price, h.amount, trade.leverage, takerCostModel);
+      totalTakerPnlUsd += takerSliceRes.pnlUsd;
+    }
+  }
+
+  trade.pnl = totalPnlUsd;
+  trade.pnlPercent = initialTradeAmount > 0 ? (trade.pnl / initialTradeAmount) * 100 : 0;
+  trade.grossPnlUsd = totalGrossPnlUsd;
+  trade.feeUsd = totalFeeUsd;
+  trade.slippageUsd = totalSlippageUsd;
   trade.costModelVersion = costModel.version || 2;
-  trade.netPnlTakerFeeUsd = Number(takerRes.pnlUsd.toFixed(6));
-  trade.netPnlTakerFee = trade.amount > 0 ? Number(((takerRes.pnlUsd / trade.amount) * 100).toFixed(4)) : 0;
+  trade.netPnlTakerFeeUsd = Number(totalTakerPnlUsd.toFixed(6));
+  trade.netPnlTakerFee = initialTradeAmount > 0 ? Number(((totalTakerPnlUsd / initialTradeAmount) * 100).toFixed(4)) : 0;
   (trade as any).outcome = trade.pnlPercent > 0 ? 1 : 0;
+
   if (!(trade as any).isAutoLearning && !trade.isReal) {
-    const tradeMargin = (trade as any).margin || (trade as any).initialMargin || (trade.amount ? trade.amount / (trade.leverage || 1) : 0);
-    const newBal = Number((ctx.getVirtualBalance() + tradeMargin + trade.pnl).toFixed(2));
-    ctx.setVirtualBalance(newBal);
-    ctx.saveBalanceDB();
+    const remainingMargin = Number(((trade as any).margin ?? trade.amount ?? 0).toFixed(2));
+    const pnlToCredit = hadPriorCreditedPartials ? finalSliceRes.pnlUsd : totalPnlUsd;
+    if (ctx.commitPaperCloseTx) {
+      const tx = await ctx.commitPaperCloseTx({
+        tradeId: trade.id,
+        closeEventId: `MANUAL_CLOSE_${trade.id}`,
+        correlationId: trade.correlationId,
+        closeRatio: 1.0,
+        pnl: pnlToCredit,
+        isFullClose: true,
+        tradeUpdates: {
+          status: 'CLOSED',
+          closeTime: trade.closeTime,
+          closePrice: actualClosePrice,
+          pnl: trade.pnl,
+          pnlPercent: trade.pnlPercent,
+          closeReason: notes || 'Manual close',
+          notes: trade.notes,
+          history: trade.history
+        },
+        historyEntry: trade
+      });
+      if (tx && tx.success) {
+        ctx.setVirtualBalance(tx.newBalance);
+      } else {
+        const newBal = Number((ctx.getVirtualBalance() + remainingMargin + pnlToCredit).toFixed(2));
+        ctx.setVirtualBalance(newBal);
+        ctx.saveBalanceDB();
+      }
+    } else {
+      const newBal = Number((ctx.getVirtualBalance() + remainingMargin + pnlToCredit).toFixed(2));
+      ctx.setVirtualBalance(newBal);
+      ctx.saveBalanceDB();
+    }
   }
   
   // Update Knowledge Base Statistics on manual trade closure
@@ -784,7 +887,7 @@ function handleTradeClose(req: Request, res: Response, ctx: PaperTradeRouterCont
     }
   }
 
-  ctx.saveTradeDB(trade);
+  await ctx.saveTradeDB(trade);
   if (notes && notes.includes('Auto-closed') && trade.isReal) {
     ctx.sendTelegramMessage(`🤖 <b>AI Manager: Closed Trade</b>\n\nSymbol: ${trade.symbol}\nSide: ${trade.side}\nExit: $${closePrice}\nPnL: ${trade.pnl > 0 ? '+' : ''}${trade.pnl?.toFixed(2)} USDT\nReason: ${notes}`);
   }

@@ -388,22 +388,7 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
   // GET /api/ai-tasks/pending и POST /api/ai-tasks/complete
   // Дубликаты удалены в рамках T1.5. Каноническая валидированная реализация объявлена в server/routes/aiRoutes.ts.
 
-  // POST /api/debug/inject-test-signal
-  router.post('/debug/inject-test-signal', (req: Request, res: Response) => {
-    try {
-      const { signal } = req.body;
-      if (!signal || !signal.symbol) {
-        return res.status(400).json({ success: false, error: 'Missing signal symbol' });
-      }
-      if (ctx.onInjectTestSignal) {
-        ctx.onInjectTestSignal(signal);
-      }
-      ctx.streamEmitter.emit('signals_updated');
-      res.json({ success: true, message: `Test signal injected for ${signal.symbol}` });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
-    }
-  });
+  // Канонический POST /api/debug/inject-test-signal объявлен в server/routes/debugRoutes.ts.
 
   // GET /api/analytics/sessions
   router.get('/analytics/sessions', (req: Request, res: Response) => {

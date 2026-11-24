@@ -229,6 +229,53 @@ describe('quantRiskEngine', () => {
       expect(res.matchedRuleIds).toContain('al_text_only');
       expect(res.matchedRuleIds).not.toContain('al_archived_rule');
     });
+
+    it('filters direction-specific KB rules when opts.side is passed while keeping global rules active', () => {
+      const kb = [
+        {
+          id: 'kb_short_only',
+          text: '[Авто-Обучение | BTC/USDT | SHORT | PnL -10%] Не шортить при RSI > 70',
+          side: 'SHORT',
+          filterIndicator: 'rsi',
+          filterCondition: 'gt',
+          filterValue: 70,
+          filterAction: 'block',
+          impact: -10,
+          isArchived: false
+        },
+        {
+          id: 'kb_long_text_only',
+          text: 'Избегать входа в лонг при RSI > 70',
+          filterIndicator: 'rsi',
+          filterCondition: 'gt',
+          filterValue: 70,
+          filterAction: 'penalty',
+          impact: -10,
+          isArchived: false
+        },
+        {
+          id: 'kb_global',
+          text: 'Снизить риск при высокой волатильности',
+          filterIndicator: 'volatility',
+          filterCondition: 'gt',
+          filterValue: 5,
+          filterAction: 'penalty',
+          impact: -10,
+          isArchived: false
+        }
+      ];
+
+      const longEval = evaluateKnowledgeBaseForSignal('ETH/USDT', { rsi: 75, volatility: 8 }, kb, { side: 'LONG' });
+      expect(longEval.isBlocked).toBe(false);
+      expect(longEval.matchedRuleIds).not.toContain('kb_short_only');
+      expect(longEval.matchedRuleIds).toContain('kb_long_text_only');
+      expect(longEval.matchedRuleIds).toContain('kb_global');
+
+      const shortEval = evaluateKnowledgeBaseForSignal('ETH/USDT', { rsi: 75, volatility: 8 }, kb, { side: 'SHORT' });
+      expect(shortEval.isBlocked).toBe(true);
+      expect(shortEval.matchedRuleIds).toContain('kb_short_only');
+      expect(shortEval.matchedRuleIds).not.toContain('kb_long_text_only');
+    });
   });
 
   describe('inferStructuredFilterFromRule & enrichKnowledgeBaseWithStructuredFilters', () => {

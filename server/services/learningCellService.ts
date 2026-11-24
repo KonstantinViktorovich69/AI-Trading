@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import {
   computeCellStats,
   resolveVerdict,
@@ -13,7 +14,12 @@ import { getConfigVersion } from './buildInfo.ts';
 import { isPatternProtected } from './signalEngine.ts';
 import { SignalPerformanceAnalyticsService } from './signalPerformanceAnalyticsService.ts';
 
-const LEARNING_CELLS_FILE = path.resolve(process.cwd(), 'data/learning-cells.json');
+function getLearningCellsFilePath(): string {
+  if (typeof process !== 'undefined' && (process.env.VITEST !== undefined || process.env.NODE_ENV === 'test')) {
+    return path.join(os.tmpdir(), 'ai-trading-test', 'learning-cells.json');
+  }
+  return path.resolve(process.cwd(), 'data/learning-cells.json');
+}
 
 export type AggregatedLearningMode = 'OFF' | 'SHADOW' | 'ACTIVE';
 export type ProtectedPatternsPolicy = 'PENALIZE_ONLY' | 'FULL' | 'IGNORE';
@@ -28,8 +34,8 @@ let cachedStatsMap: Record<string, CellStats> = {};
 let lastRecomputeTime = 0;
 let debounceTimer: NodeJS.Timeout | null = null;
 
-function ensureDataDir(): void {
-  const dir = path.dirname(LEARNING_CELLS_FILE);
+function ensureDataDir(filePath: string): void {
+  const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -38,7 +44,7 @@ function ensureDataDir(): void {
 }
 
 function writeAtomicJson(filePath: string, data: any): void {
-  ensureDataDir();
+  ensureDataDir(filePath);
   const tmpPath = `${filePath}.tmp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
@@ -52,9 +58,10 @@ function writeAtomicJson(filePath: string, data: any): void {
 }
 
 function loadSavedCells(): Record<string, CellStats> {
+  const filePath = getLearningCellsFilePath();
   try {
-    if (fs.existsSync(LEARNING_CELLS_FILE)) {
-      const raw = fs.readFileSync(LEARNING_CELLS_FILE, 'utf-8');
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         return parsed;
@@ -90,7 +97,7 @@ export function recomputeLearningCells(
 
     cachedStatsMap = stats;
     lastRecomputeTime = Date.now();
-    writeAtomicJson(LEARNING_CELLS_FILE, cachedStatsMap);
+    writeAtomicJson(getLearningCellsFilePath(), cachedStatsMap);
     return cachedStatsMap;
   } catch (err: any) {
     console.warn('[LEARNING CELL SERVICE] Error recomputing cells:', err?.message || err);

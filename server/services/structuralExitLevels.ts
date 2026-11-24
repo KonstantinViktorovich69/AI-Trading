@@ -6,6 +6,7 @@
  *
  * Единый источник истины для Virtual и Real режимов автопилота.
  */
+import { formatPricePrecision } from '../utils/pricePrecision.ts';
 
 /**
  * Доля ATR, используемая в качестве защитного буфера за пределами локального экстремума 5m
@@ -57,6 +58,7 @@ export interface StructuralStopLossParams {
   localHigh5m: number;
   atr: number;
   dAutoTp1OrDRealTp1: number;
+  volatilityPct?: number;
 }
 
 export interface StructuralStopLossResult {
@@ -74,8 +76,9 @@ export function calculateStructuralStopLoss(params: {
   localHigh5m: number;
   atr: number;
   dAutoTp1OrDRealTp1: number;
+  volatilityPct?: number;
 }): { stopLoss: number; slPct: number } {
-  const { isSellSignal, referencePrice, localLow5m, localHigh5m, atr, dAutoTp1OrDRealTp1 } = params;
+  const { isSellSignal, referencePrice, localLow5m, localHigh5m, atr, dAutoTp1OrDRealTp1, volatilityPct } = params;
 
   if (!referencePrice || referencePrice <= 0) {
     return { stopLoss: 0, slPct: DEFAULT_FALLBACK_SL_RATIO };
@@ -98,16 +101,23 @@ export function calculateStructuralStopLoss(params: {
     structuralDistance = referencePrice * DEFAULT_FALLBACK_SL_RATIO;
   }
 
+  let effectiveMinSl = MIN_SL_PCT;
+  let effectiveMaxSl = MAX_SL_PCT;
+  if (typeof volatilityPct === 'number' && Number.isFinite(volatilityPct) && volatilityPct >= 5.0) {
+    effectiveMinSl = Math.min(0.0145, Math.max(MIN_SL_PCT, (safeAtr / referencePrice) * 0.65));
+    effectiveMaxSl = Math.min(0.026, MAX_SL_PCT + 0.004);
+  }
+
   const structuralSlPct = structuralDistance / referencePrice;
   const maxSlBoundByTp1 = Math.max(MIN_RR_GUARD_TP1_BOUND, (dAutoTp1OrDRealTp1 / 100) * RR_GUARD_TP1_MULTIPLIER);
-  const finalSlPct = Math.min(MAX_SL_PCT, Math.max(MIN_SL_PCT, Math.min(structuralSlPct, maxSlBoundByTp1)));
+  const finalSlPct = Math.min(effectiveMaxSl, Math.max(effectiveMinSl, Math.min(structuralSlPct, maxSlBoundByTp1)));
 
   const rawStopLoss = isSellSignal
     ? referencePrice * (1 + finalSlPct)
     : referencePrice * (1 - finalSlPct);
 
   return {
-    stopLoss: Number(rawStopLoss.toFixed(5)),
+    stopLoss: formatPricePrecision(rawStopLoss),
     slPct: finalSlPct
   };
 }
@@ -118,6 +128,7 @@ export interface StructuralTpLadderParams {
   swingHigh1h: number;
   swingLow1h: number;
   dAutoTp4OrDRealTp4Floor: number;
+  frontRunPct?: number;
 }
 
 export interface StructuralTpLadderResult {
@@ -137,19 +148,26 @@ export function calculateStructuralTpLadder(params: {
   swingHigh1h: number;
   swingLow1h: number;
   dAutoTp4OrDRealTp4Floor: number;
+  frontRunPct?: number;
 }): { stage1: number; stage2: number; stage3: number; stage4: number; tp4DistancePct: number } {
-  const { isSellSignal, referencePrice, swingHigh1h, swingLow1h, dAutoTp4OrDRealTp4Floor } = params;
+  const { isSellSignal, referencePrice, swingHigh1h, swingLow1h, dAutoTp4OrDRealTp4Floor, frontRunPct } = params;
 
   if (!referencePrice || referencePrice <= 0) {
     return { stage1: 0, stage2: 0, stage3: 0, stage4: 0, tp4DistancePct: 0 };
   }
 
-  // 1. Структурная дистанция до ключевого 1h swing-уровня
+  // 1. Структурная дистанция до ключевого 1h swing-уровня (с опциональным буфером опережения ликвидности)
   let structuralDistance: number;
   if (isSellSignal) {
     structuralDistance = referencePrice - swingLow1h;
   } else {
     structuralDistance = swingHigh1h - referencePrice;
+  }
+  const safeFrontRun = (typeof frontRunPct === 'number' && Number.isFinite(frontRunPct) && frontRunPct > 0)
+    ? referencePrice * (frontRunPct / 100)
+    : 0;
+  if (structuralDistance > 0 && safeFrontRun > 0) {
+    structuralDistance = Math.max(0, structuralDistance - safeFrontRun);
   }
 
   // 2. Волатильностный пол (абсолютная дистанция)
@@ -172,19 +190,108 @@ export function calculateStructuralTpLadder(params: {
   // 5. Дистанция TP4 в процентах
   const tp4DistancePct = (finalTp4Distance / referencePrice) * 100;
 
-  // 6. 4 стадии лестницы фиксации прибыли (0.15, 0.30, 0.55, 1.00)
+  // 6. 4 стадии лестницы фиксации прибыли (0.30, 0.55, 0.80, 1.00)
   const directionSign = isSellSignal ? -1 : 1;
   const stage1 = referencePrice + directionSign * TP_STAGE1_RATIO * finalTp4Distance;
   const stage2 = referencePrice + directionSign * TP_STAGE2_RATIO * finalTp4Distance;
   const stage3 = referencePrice + directionSign * TP_STAGE3_RATIO * finalTp4Distance;
   const stage4 = referencePrice + directionSign * TP_STAGE4_RATIO * finalTp4Distance;
 
-  // 7. Округление до 5 знаков после запятой
+  // 7. Масштабо-зависимое округление цен
   return {
-    stage1: Number(stage1.toFixed(5)),
-    stage2: Number(stage2.toFixed(5)),
-    stage3: Number(stage3.toFixed(5)),
-    stage4: Number(stage4.toFixed(5)),
+    stage1: formatPricePrecision(stage1),
+    stage2: formatPricePrecision(stage2),
+    stage3: formatPricePrecision(stage3),
+    stage4: formatPricePrecision(stage4),
     tp4DistancePct: Number(tp4DistancePct.toFixed(5))
   };
 }
+
+/**
+ * Вычисляет реалистичный волатильностный пол для TP4 с учетом направления относительно режима рынка и плеча
+ */
+export function computeTp4FloorPct(params: {
+  volSqueezeFactor: number;
+  isCounterTrend: boolean;
+  leverage: number;
+  minNetPnlPct?: number;
+}): number {
+  const safeFactor = Number.isFinite(params.volSqueezeFactor) && params.volSqueezeFactor > 0
+    ? params.volSqueezeFactor
+    : 1.0;
+  const safeLev = Math.max(1, Number(params.leverage || 1));
+  const minNetPct = Math.max(2.0, Number(params.minNetPnlPct ?? 6.0));
+  // Минимальное движение цены, чтобы TP4 гарантированно покрыл minNetPnlPct + круговую комиссию (~0.20% цены)
+  const minPriceMoveForNetPct = (minNetPct / (safeLev * 100) + 0.0020) * 100;
+
+  const baseFloor = params.isCounterTrend
+    ? Math.max(3.00, Math.min(4.20, 3.60 * safeFactor))
+    : Math.max(4.50, Math.min(6.50, 5.50 * safeFactor));
+
+  return Number(Math.max(baseFloor, minPriceMoveForNetPct).toFixed(2));
+}
+
+export interface SyncedTpStage {
+  targetPrice: number;
+  targetPercent: number;
+  closeRatio: number;
+  executed: boolean;
+}
+
+/**
+ * Синхронизирует лестницу tpStages с фактической ценой входа, wall-adjusted TP и вычисляет точный targetPercent от targetPrice
+ */
+export function buildSyncedTpStages(params: {
+  isSellSignal: boolean;
+  entryPrice: number;
+  tpLadder: StructuralTpLadderResult;
+  wallAdjustedTp?: number;
+  closeRatios: number[];
+  leverage?: number;
+}): { takeProfit: number; tpStages: SyncedTpStage[] } {
+  const { isSellSignal, entryPrice, tpLadder, wallAdjustedTp, closeRatios, leverage } = params;
+  const isValidWallTp = typeof wallAdjustedTp === 'number' && Number.isFinite(wallAdjustedTp) && wallAdjustedTp > 0 &&
+    (isSellSignal ? wallAdjustedTp < entryPrice : wallAdjustedTp > entryPrice);
+
+  const finalTp4 = isValidWallTp ? formatPricePrecision(wallAdjustedTp!) : tpLadder.stage4;
+  const rawDist = Math.abs(tpLadder.stage4 - entryPrice);
+  const finalDist = Math.abs(finalTp4 - entryPrice);
+  const directionSign = isSellSignal ? -1 : 1;
+
+  // Если стаканная стена сжала TP4 ближе исходного stage4, масштабируем TP1..TP3 пропорционально, чтобы ступени не уходили за TP4
+  const needRescale = isValidWallTp && rawDist > 0 && finalDist < rawDist * 0.999;
+  const s1Price = needRescale ? formatPricePrecision(entryPrice + directionSign * finalDist * TP_STAGE1_RATIO) : tpLadder.stage1;
+  const s2Price = needRescale ? formatPricePrecision(entryPrice + directionSign * finalDist * TP_STAGE2_RATIO) : tpLadder.stage2;
+  const s3Price = needRescale ? formatPricePrecision(entryPrice + directionSign * finalDist * TP_STAGE3_RATIO) : tpLadder.stage3;
+
+  const pctOf = (target: number) => entryPrice > 0
+    ? Number(((Math.abs(target - entryPrice) / entryPrice) * 100).toFixed(2))
+    : 0;
+
+  let r0 = closeRatios[0] || 0.25;
+  let r1 = closeRatios[1] || 0.30;
+  let r2 = closeRatios[2] || 0.25;
+
+  // При небольшом плече и малой дистанции TP1 (<4% gross PnL) не сбрасываем 55-60% позиции сразу:
+  // ограничиваем TP1 до 35% и переносим остаток в TP2/TP3, сохраняя перенос SL в безубыток на TP1
+  if (typeof leverage === 'number' && Number.isFinite(leverage) && leverage > 0) {
+    const tp1GrossPnlPct = pctOf(s1Price) * leverage;
+    if (tp1GrossPnlPct < 4.0 && r0 > 0.35) {
+      const excess = r0 - 0.35;
+      r0 = 0.35;
+      r1 = Number((r1 + excess * 0.6).toFixed(4));
+      r2 = Number((r2 + excess * 0.4).toFixed(4));
+    }
+  }
+
+  return {
+    takeProfit: finalTp4,
+    tpStages: [
+      { targetPrice: s1Price, targetPercent: pctOf(s1Price), closeRatio: r0, executed: false },
+      { targetPrice: s2Price, targetPercent: pctOf(s2Price), closeRatio: r1, executed: false },
+      { targetPrice: s3Price, targetPercent: pctOf(s3Price), closeRatio: r2, executed: false },
+      { targetPrice: finalTp4, targetPercent: pctOf(finalTp4), closeRatio: 1.0, executed: false }
+    ]
+  };
+}
+

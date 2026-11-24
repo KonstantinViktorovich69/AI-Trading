@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, memo, useCallback } from 'react';
 import { createChart, ColorType, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers } from 'lightweight-charts';
 import { Loader2, X, RefreshCw, Layers, TrendingDown, HelpCircle, Activity } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { formatPriceStr } from '../utils/pricePrecision';
 
 // --- Mathematical Indicators Calculators ---
 
@@ -677,7 +678,7 @@ function TradingChartComponent({
                 position: isShort ? 'aboveBar' : 'belowBar',
                 color: isShort ? '#ef4444' : '#10b981',
                 shape: isShort ? 'arrowDown' : 'arrowUp',
-                text: `${isShort ? 'ШОРТ' : 'ЛОНГ'} Вход: $${price.toFixed(5)}`,
+                text: `${isShort ? 'ШОРТ' : 'ЛОНГ'} Вход: $${formatPriceStr(price)}`,
                 size: 1.5,
               });
             } else if (h.type === 'AVERAGE' || h.type === 'ADD' || h.type === 'DCA') {
@@ -686,7 +687,7 @@ function TradingChartComponent({
                 position: isShort ? 'aboveBar' : 'belowBar',
                 color: '#fbbf24',
                 shape: isShort ? 'arrowDown' : 'arrowUp',
-                text: `УСР: $${price.toFixed(5)}`,
+                text: `УСР: $${formatPriceStr(price)}`,
                 size: 1.3,
               });
             } else if (h.type === 'CLOSE') {
@@ -695,7 +696,7 @@ function TradingChartComponent({
                 position: isShort ? 'belowBar' : 'aboveBar',
                 color: isShort ? '#10b981' : '#ef4444',
                 shape: isShort ? 'arrowUp' : 'arrowDown',
-                text: `Выход: $${price.toFixed(5)}`,
+                text: `Выход: $${formatPriceStr(price)}`,
                 size: 1.5,
               });
             }
@@ -711,7 +712,7 @@ function TradingChartComponent({
                 position: isShort ? 'aboveBar' : 'belowBar',
                 color: isShort ? '#ef4444' : '#10b981',
                 shape: isShort ? 'arrowDown' : 'arrowUp',
-                text: `${isShort ? 'ШОРТ' : 'ЛОНГ'} Вход: $${trade.entryPrice.toFixed(5)}`,
+                text: `${isShort ? 'ШОРТ' : 'ЛОНГ'} Вход: $${formatPriceStr(trade.entryPrice)}`,
                 size: 1.5,
               });
             }
@@ -725,7 +726,7 @@ function TradingChartComponent({
                 position: isShort ? 'belowBar' : 'aboveBar',
                 color: isShort ? '#10b981' : '#ef4444',
                 shape: isShort ? 'arrowUp' : 'arrowDown',
-                text: `Выход: $${trade.closePrice.toFixed(5)}`,
+                text: `Выход: $${formatPriceStr(trade.closePrice)}`,
                 size: 1.5,
               });
             }
@@ -773,7 +774,7 @@ function TradingChartComponent({
               lineWidth: 1.5,
               lineStyle: 2, // Dashed
               axisLabelVisible: true,
-              title: `ТП (Выход): $${Number(t.takeProfit).toFixed(5)}`,
+              title: `ТП (Выход): $${formatPriceStr(Number(t.takeProfit))}`,
             });
             priceLinesRef.current.push(tpLine);
           } catch (tpErr) {}
@@ -786,7 +787,7 @@ function TradingChartComponent({
               lineWidth: 1.5,
               lineStyle: 2, // Dashed
               axisLabelVisible: true,
-              title: `СЛ (Риск): $${Number(t.stopLoss).toFixed(5)}`,
+              title: `СЛ (Риск): $${formatPriceStr(Number(t.stopLoss))}`,
             });
             priceLinesRef.current.push(slLine);
           } catch (slErr) {}
@@ -809,7 +810,7 @@ function TradingChartComponent({
           lineWidth: 1,
           lineStyle: 1, // Solid
           axisLabelVisible: true,
-          title: `ЛИКВИДНОСТЬ (ЛОКАЛЬНЫЙ ХАЙ): $${maxHigh.toFixed(5)}`,
+          title: `ЛИКВИДНОСТЬ (ЛОКАЛЬНЫЙ ХАЙ): $${formatPriceStr(maxHigh)}`,
         });
         priceLinesRef.current.push(highLine);
       } catch (errHigh) {}
@@ -821,7 +822,7 @@ function TradingChartComponent({
           lineWidth: 1,
           lineStyle: 1, // Solid
           axisLabelVisible: true,
-          title: `ЛИКВИДНОСТЬ (ЛОКАЛЬНЫЙ ЛОУ): $${minLow.toFixed(5)}`,
+          title: `ЛИКВИДНОСТЬ (ЛОКАЛЬНЫЙ ЛОУ): $${formatPriceStr(minLow)}`,
         });
         priceLinesRef.current.push(lowLine);
       } catch (errLow) {}
@@ -887,7 +888,7 @@ function TradingChartComponent({
             lineWidth: 1,
             lineStyle: 3, // Dotted style
             axisLabelVisible: true,
-            title: `ИМБАЛАНС FVG (ПОДДЕРЖКА): $${fvg.low.toFixed(5)} - $${fvg.high.toFixed(5)}`,
+            title: `ИМБАЛАНС FVG (ПОДДЕРЖКА): $${formatPriceStr(fvg.low)} - $${formatPriceStr(fvg.high)}`,
           });
           priceLinesRef.current.push(l);
         } catch (errBull) {}
@@ -901,7 +902,7 @@ function TradingChartComponent({
             lineWidth: 1,
             lineStyle: 3, // Dotted style
             axisLabelVisible: true,
-            title: `ИМБАЛАНС FVG (СОПРОТИВЛЕНИЕ): $${fvg.low.toFixed(5)} - $${fvg.high.toFixed(5)}`,
+            title: `ИМБАЛАНС FVG (СОПРОТИВЛЕНИЕ): $${formatPriceStr(fvg.low)} - $${formatPriceStr(fvg.high)}`,
           });
           priceLinesRef.current.push(l);
         } catch (errBear) {}

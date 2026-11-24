@@ -97,4 +97,30 @@ describe('timeMachineService (Машина времени и бэктестин�
     expect(summary.scenarioSummaries.TRAILING_STOP).toBeDefined();
     expect(summary.topAdaptiveLessons.length).toBeGreaterThanOrEqual(1);
   });
+
+  it('slices candles strictly to [openTime, closeTime] when trade timestamps are provided and marks NO_CANDLES if window has no candles', () => {
+    const t0 = 1_700_000_000_000;
+    const mockTrade = {
+      id: 'trade_window_1',
+      symbol: 'BTC/USDT:USDT',
+      side: 'LONG',
+      entryPrice: 50000,
+      closePrice: 50200,
+      pnlPercent: 2.0,
+      leverage: 5,
+      openTime: t0,
+      closeTime: t0 + 30 * 60000,
+      status: 'CLOSED'
+    };
+
+    // Only stale out-of-window candles provided
+    const outOfWindowCandles: Array<[number, number, number, number, number, number]> = [
+      [t0 - 10 * 3600000, 48000, 49000, 47000, 48500, 100],
+      [t0 + 10 * 3600000, 52000, 55000, 51000, 54000, 100]
+    ];
+
+    const res = simulateTradeAlternatives(mockTrade, outOfWindowCandles);
+    expect(res.skipped).toBe('NO_CANDLES');
+    expect(res.bestScenario).toBe('ACTUAL');
+  });
 });
