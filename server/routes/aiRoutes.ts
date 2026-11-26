@@ -250,9 +250,11 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
         }
       });
 
-      const parsed = ctx.safeJsonParse(response.text, null);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return res.json({ success: true, result: parsed, fallback: false });
+      if (!(response as any)?.isFallback) {
+        const parsed = ctx.safeJsonParse(response.text, null);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return res.json({ success: true, result: parsed, fallback: false });
+        }
       }
 
       const fallbackResults = ctx.runDeterministicQuantCommitteeFallback(data);
@@ -318,11 +320,13 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
             }
           });
 
-          const parsed = ctx.safeJsonParse(response.text, null);
-          if (parsed && parsed.action) {
-            decisionAction = parsed.action;
-            decisionAdvice = parsed.advice || decisionAdvice;
-            newSl = parsed.newSl;
+          if (!(response as any)?.isFallback) {
+            const parsed = ctx.safeJsonParse(response.text, null);
+            if (parsed && parsed.action) {
+              decisionAction = parsed.action;
+              decisionAdvice = parsed.advice || decisionAdvice;
+              newSl = parsed.newSl;
+            }
           }
         } catch {
           // Fallback to deterministic exit policy below
@@ -476,7 +480,7 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
             responseMimeType: "application/json"
           }
         });
-        if (response && response.text) responseText = response.text;
+        if (response && !(response as any).isFallback && response.text) responseText = response.text;
       } catch (err: any) {
         console.warn("[/api/ai-evaluate-closed-trade] Gemini API quota limited. Generating Quantitative Trade Evaluation.");
       }
@@ -977,10 +981,34 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
       }
     }
 
+    const isInvalidSymbolErr = (err: any): boolean => {
+      const msg = String(err?.message || err || '');
+      return (
+        msg.includes('-1142') ||
+        msg.includes("Parameter 'symbol' is invalid") ||
+        msg.includes('does not have market symbol') ||
+        msg.includes('symbol not found') ||
+        msg.includes('not available on')
+      );
+    };
+
+    // Guard synthetic test/placeholder symbols (e.g. TESTUSDT) before touching live WEEX API
+    if (/^TEST\d*$/i.test(baseToken)) {
+      return res.json({
+        success: true,
+        data: [],
+        unsupportedSymbol: true,
+        message: `Chart symbol ${realSymbol} is a synthetic/test symbol and is not queried on ${reqEx}`
+      });
+    }
+
     // 3. In-flight request deduplication
     if (pendingChartRequests[cacheKey]) {
       try {
         const data = await pendingChartRequests[cacheKey];
+        if (data && typeof data === 'object' && !Array.isArray(data) && (data as any).unsupportedSymbol) {
+          return res.json({ success: true, data: [], unsupportedSymbol: true, message: (data as any).message });
+        }
         return res.json({ success: true, data });
       } catch (e) {
         // Fallback to fetchTask
@@ -994,6 +1022,7 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
         .filter((val) => !restBlockedExchanges.has(val));
 
       let lastError: any = null;
+      let sawOnlyInvalidSymbolError = false;
       for (const exName of candidateExchanges) {
         const curEx = chartCcxtClients[exName] || (ctx.getCcxtExchanges() && ctx.getCcxtExchanges()[exName]);
         if (!curEx) continue;
@@ -1038,9 +1067,11 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
         } catch (err: any) {
           lastError = err;
           const msg = err.message || '';
-          if (msg.includes('-1142') || msg.includes("Parameter 'symbol' is invalid") || msg.includes('does not have market symbol') || msg.includes('symbol not found')) {
-            console.debug(`[CHART] Symbol ${curSymbol} not available on ${exName} (${msg.slice(0, 80)}), trying fallback exchange...`);
+          if (isInvalidSymbolErr(err)) {
+            sawOnlyInvalidSymbolError = true;
+            console.debug(`[CHART] Symbol ${curSymbol} not available on ${exName} (${msg.slice(0, 80)})`);
           } else {
+            sawOnlyInvalidSymbolError = false;
             console.warn(`[CHART] Attempt on ${exName} for ${curSymbol} failed: ${msg.slice(0, 100)}`);
           }
           if (msg.includes('451') || msg.includes('Unavailable For Legal Reasons') || msg.includes('restricted') || msg.includes('Cloudflare') || msg.includes('403')) {
@@ -1049,14 +1080,24 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
         }
       }
 
+      if (lastError && sawOnlyInvalidSymbolError) {
+        return {
+          unsupportedSymbol: true,
+          message: `Symbol ${realSymbol} is not supported on ${candidateExchanges.join(',') || reqEx}`
+        };
+      }
+
       throw lastError || new Error(`Could not fetch candles for ${realSymbol} (${tf}) from any available exchange.`);
     };
 
     try {
       pendingChartRequests[cacheKey] = fetchTask();
-      const data = await pendingChartRequests[cacheKey];
+      const result: any = await pendingChartRequests[cacheKey];
       delete pendingChartRequests[cacheKey];
-      res.json({ success: true, data });
+      if (result && typeof result === 'object' && !Array.isArray(result) && result.unsupportedSymbol) {
+        return res.json({ success: true, data: [], unsupportedSymbol: true, message: result.message });
+      }
+      res.json({ success: true, data: result });
     } catch (e: any) {
       delete pendingChartRequests[cacheKey];
       console.error(`[CHART ERROR] Failed to fetch chart data for ${rawSymbol} (${tf}):`, e.message);

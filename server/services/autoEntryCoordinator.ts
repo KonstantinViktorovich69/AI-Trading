@@ -66,6 +66,9 @@ export interface CoordinatorRunParams {
   customCorrelationContext?: Partial<DecisionCorrelationContext>;
   sourcePath?: 'MAIN_VIRTUAL' | 'WORKER_VIRTUAL' | 'MAIN_REAL' | 'WORKER_REAL' | 'MAIN_REAL_STUB' | 'WORKER_REAL_STUB';
   features?: number[];
+  exitLogicVersion?: number;
+  aiAvailableAtEntry?: boolean;
+  entryFlagsSnapshot?: Record<string, any>;
 }
 
 export interface CoordinatorRunResult {
@@ -478,7 +481,10 @@ export async function runProductionAutoEntryCoordinator(
     decisionBundle,
     stateRevision: currentRevision,
     sourcePath: params.sourcePath,
-    features: params.features || params.currentSig?.features
+    features: params.features || params.currentSig?.features,
+    exitLogicVersion: params.exitLogicVersion,
+    aiAvailableAtEntry: params.aiAvailableAtEntry,
+    entryFlagsSnapshot: params.entryFlagsSnapshot
   };
 
   const autoResult = await runCanonicalAutoEntry(autoEntryParams, executionPort);

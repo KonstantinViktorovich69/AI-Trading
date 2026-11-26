@@ -136,37 +136,39 @@ export function createRetrospectiveEngine(ctx: RetrospectiveEngineContext) {
         }
       });
 
-      const resObj = ctx.safeJsonParse(response.text, {});
-      const lesson = resObj.lesson || `Сделка завершена с результатом ${pnlPct.toFixed(1)}%. Соблюдайте риск-политику.`;
+      const resObj = (response as any)?.isFallback ? {} : ctx.safeJsonParse(response?.text, {});
+      const lesson = resObj.lesson;
 
-      const dbData = ctx.getCachedDB();
-      dbData.retrospectiveMemory = dbData.retrospectiveMemory || [];
-      
-      // Push lesson to retrospectiveMemory
-      dbData.retrospectiveMemory.push({
-        id: `retro_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-        symbol: ctx.cleanSymbol(trade.symbol),
-        pnlPercent: pnlPct,
-        pnlUsd: trade.pnl || 0,
-        actionTaken: trade.notes ? 'AI_AUTO' : 'MANUAL_OR_ENGINE',
-        lesson: lesson,
-        timestamp: Date.now()
-      });
+      if (!(response as any)?.isFallback && lesson) {
+        const dbData = ctx.getCachedDB();
+        dbData.retrospectiveMemory = dbData.retrospectiveMemory || [];
 
-      // Keep last 40 lessons to avoid DB bloat
-      if (dbData.retrospectiveMemory.length > 40) {
-        dbData.retrospectiveMemory.shift();
+        // Push lesson to retrospectiveMemory
+        dbData.retrospectiveMemory.push({
+          id: `retro_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          symbol: ctx.cleanSymbol(trade.symbol),
+          pnlPercent: pnlPct,
+          pnlUsd: trade.pnl || 0,
+          actionTaken: trade.notes ? 'AI_AUTO' : 'MANUAL_OR_ENGINE',
+          lesson: lesson,
+          timestamp: Date.now()
+        });
+
+        // Keep last 40 lessons to avoid DB bloat
+        if (dbData.retrospectiveMemory.length > 40) {
+          dbData.retrospectiveMemory.shift();
+        }
+
+        await ctx.flushDB();
+        const db = ctx.getDb();
+        if (db && !ctx.isFirebaseFirestoreDisabled) {
+          ctx.syncToFirebase(dbData).catch(() => {});
+        }
+        console.log(`[RETROSPECTIVE LEARNING] Created retrospective lesson for ${trade.symbol}: "${lesson}"`);
+
+        // Notify clients to refresh telemetry
+        ctx.streamEmitter.emit('signals_updated');
       }
-
-      await ctx.flushDB();
-      const db = ctx.getDb();
-      if (db && !ctx.isFirebaseFirestoreDisabled) {
-        ctx.syncToFirebase(dbData).catch(() => {});
-      }
-      console.log(`[RETROSPECTIVE LEARNING] Created retrospective lesson for ${trade.symbol}: "${lesson}"`);
-      
-      // Notify clients to refresh telemetry
-      ctx.streamEmitter.emit('signals_updated');
 
       // Trigger multi-agent performance optimization circuit
       ctx.runNewAIPerformanceOptimizationCircuit(false).catch(err => {

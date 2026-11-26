@@ -565,7 +565,7 @@ export async function executeUpdateMarketPulse(ctx: QuantRiskEngineContext): Pro
         config: { responseMimeType: 'application/json' }
       });
 
-      if (result && result.text) {
+      if (result && !(result as any).isFallback && result.text) {
         const data = ctx.safeJsonParse(result.text, {});
         ctx.setMarketPulse({
           ...data,
@@ -629,7 +629,7 @@ export async function executeScrapeSocialSentiment(
         config: { responseMimeType: 'application/json' }
       });
 
-      if (result && result.text) {
+      if (result && !(result as any).isFallback && result.text) {
         const data = ctx.safeJsonParse(result.text, null);
         if (data && typeof data.score === 'number') {
           cache[cleanSymbol] = {

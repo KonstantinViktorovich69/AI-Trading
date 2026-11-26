@@ -131,6 +131,10 @@ export function createKnowledgeRouter(ctx: KnowledgeRouterContext): Router {
         }
       });
 
+      if ((response as any)?.isFallback) {
+        return res.json({ success: false, error: (response as any).fallbackReason || 'AI unavailable', data: kb });
+      }
+
       if (response.text) {
         const newRules = ctx.safeJsonParse(response.text, {});
         const activeRules = kb.filter(old => !old.isArchived);
@@ -309,6 +313,10 @@ export function createKnowledgeRouter(ctx: KnowledgeRouterContext): Router {
               }
             }
           });
+          if ((response as any)?.isFallback) {
+            analysisMsg += `[${trade.symbol}]: Пропущено (ИИ недоступен)\n`;
+            continue;
+          }
           const ans = ctx.safeJsonParse(response.text, {});
           if (ans.wouldBlock) {
             if (isProfitable) missedProfits++;

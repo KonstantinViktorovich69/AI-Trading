@@ -95,7 +95,7 @@ export function createAiOptimizationWorker(ctx: AiOptimizationWorkerContext) {
         }
       });
 
-      if (response && response.text) {
+      if (response && !(response as any).isFallback && response.text) {
         const newRules = ctx.safeJsonParse(response.text, []);
         if (Array.isArray(newRules) && newRules.length > 0) {
           const activeRulesCopy = aiKnowledgeBase.filter(old => !old.isArchived);
@@ -395,7 +395,7 @@ export function createAiOptimizationWorker(ctx: AiOptimizationWorkerContext) {
       let aiUnarchivedCount = 0;
       let explanationText = "Аудит завершен успешно.";
 
-      if (response && response.text) {
+      if (response && !(response as any).isFallback && response.text) {
         const decision = ctx.safeJsonParse(response.text, { rulesToArchive: [], rulesToUnarchive: [], explanation: "" });
         explanationText = decision.explanation || "Аудит завершен успешно.";
 

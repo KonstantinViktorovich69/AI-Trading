@@ -15,6 +15,7 @@ import { getAllLearningCells } from '../services/learningCellService.ts';
 import { loadExpertInstructionsHistory } from '../services/selfLearningGuard.ts';
 import { aiGatewayService } from '../services/aiOrchestrator.ts';
 import { SCANNER_PATTERN_NAMES, getUnknownDisabledPatterns } from '../services/marketSignalScanner.ts';
+import { EXIT_LOGIC_VERSION } from '../services/exitPolicy.ts';
 
 export interface SystemRouterContext {
   getVirtualTrades: () => any[];
@@ -63,6 +64,8 @@ export interface SystemRouterContext {
   };
   setExpertInstructions?: (instructions: string, source: string, reason?: string) => any;
   saveSettings?: () => any;
+  getRealRiskHealth?: (openRealTrades: any[], nowTs?: number) => any;
+  rearmRealRiskGuard?: (confirmToken: string, nowTs?: number) => { ok: boolean; error?: string; state: any };
 }
 
 export function createSystemRouter(ctx: SystemRouterContext): Router {
@@ -444,12 +447,15 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
         aiDailyBudgetEnabled: !!globalSettings.aiDailyBudgetEnabled,
         aiDailyBudgetCalls: Number(globalSettings.aiDailyBudgetCalls) || 20,
         evidenceUsesArchive: !!globalSettings.evidenceUsesArchive,
+        evidenceRequiredExitLogicVersion: globalSettings.evidenceRequiredExitLogicVersion ?? null,
+        realRiskGuardEnabled: globalSettings.realRiskGuardEnabled !== false,
         disabledPatterns: Array.isArray(globalSettings.disabledPatterns) ? globalSettings.disabledPatterns : []
       };
 
       const versions = {
         featuresVersion: globalSettings.modelSideAwareFeatures ? 2 : 1,
-        costModelVersion: costModel.version || 2
+        costModelVersion: costModel.version || 2,
+        exitLogicVersion: EXIT_LOGIC_VERSION
       };
 
       res.json({
@@ -521,9 +527,26 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
         : aiGatewayService.getHealth(now);
 
       const openVirtual = virtualTrades.filter(t => t && t.status === 'OPEN' && !t.isReal).length;
-      const openReal = virtualTrades.filter(t => t && t.status === 'OPEN' && t.isReal).length;
+      const openRealTradesList = virtualTrades.filter(t => t && t.status === 'OPEN' && t.isReal);
+      const openReal = openRealTradesList.length;
       const evidenceTrades = resolveEvidenceTrades(virtualTrades, globalSettings);
       const evidenceGate = evaluateEvidenceGate(evidenceTrades, globalSettings, now);
+
+      const budgetExhausted = Boolean(aiHealth.dailyBudget?.enabled && aiHealth.dailyBudget.usedTotal >= aiHealth.dailyBudget.limit);
+      const tradingWithoutAiActive = Boolean(aiHealth.cooldownActive || !aiHealth.serverKeyConfigured || budgetExhausted);
+      let tradingWithoutAiReason: string | null = null;
+      if (!aiHealth.serverKeyConfigured) tradingWithoutAiReason = 'NO_SERVER_KEY';
+      else if (aiHealth.cooldownActive) tradingWithoutAiReason = aiHealth.lastError?.status === 429 ? 'QUOTA_429' : (aiHealth.lastError?.code || 'COOLDOWN_ACTIVE');
+      else if (budgetExhausted) tradingWithoutAiReason = 'DAILY_BUDGET_EXHAUSTED';
+
+      const nowDate = new Date(now);
+      const nextResetUtc = tradingWithoutAiActive
+        ? new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate() + 1)).toISOString()
+        : null;
+
+      const realRisk = ctx.getRealRiskHealth
+        ? ctx.getRealRiskHealth(openRealTradesList, now)
+        : null;
 
       const disabledPatternsList = Array.isArray(globalSettings.disabledPatterns) ? globalSettings.disabledPatterns : [];
       const unknownDisabledPatterns = getUnknownDisabledPatterns(disabledPatternsList);
@@ -551,13 +574,22 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
         aiDailyBudgetEnabled: !!globalSettings.aiDailyBudgetEnabled,
         aiDailyBudgetCalls: Number(globalSettings.aiDailyBudgetCalls) || 20,
         evidenceUsesArchive: !!globalSettings.evidenceUsesArchive,
+        evidenceRequiredExitLogicVersion: globalSettings.evidenceRequiredExitLogicVersion ?? null,
+        realRiskGuardEnabled: globalSettings.realRiskGuardEnabled !== false,
         disabledPatterns: disabledPatternsList,
         unknownDisabledPatterns
+      };
+
+      const versions = {
+        featuresVersion: globalSettings.modelSideAwareFeatures ? 2 : 1,
+        costModelVersion: getCostModel(globalSettings).version || 2,
+        exitLogicVersion: EXIT_LOGIC_VERSION
       };
 
       res.json({
         success: true,
         timestamp: new Date(now).toISOString(),
+        versions,
         loops: {
           signalScanAgeSec,
           autopilotTickAgeSec,
@@ -586,6 +618,12 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
           ...aiHealth,
           lastSuccessAgeSec: aiHealth.lastSuccessAt ? Math.max(0, Math.round((now - aiHealth.lastSuccessAt) / 1000)) : null
         },
+        tradingWithoutAi: {
+          active: tradingWithoutAiActive,
+          reason: tradingWithoutAiReason,
+          nextResetUtc
+        },
+        realRisk,
         openPositions: {
           virtual: openVirtual,
           real: openReal,
@@ -646,6 +684,32 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
         instructions: target.instructions,
         data: sanitizeSettingsForClient(ctx.getGlobalSettings())
       });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || String(err) });
+    }
+  });
+
+  // N1: POST /api/system/real-risk/rearm
+  router.post('/system/real-risk/rearm', (req: Request, res: Response) => {
+    try {
+      const confirmToken = String(req.body?.confirm || '');
+      if (confirmToken !== 'REARM') {
+        return res.status(400).json({
+          success: false,
+          error: 'Confirmation required: body.confirm must equal "REARM"'
+        });
+      }
+      if (!ctx.rearmRealRiskGuard) {
+        return res.status(501).json({
+          success: false,
+          error: 'RealRiskGuard rearm handler not configured'
+        });
+      }
+      const result = ctx.rearmRealRiskGuard(confirmToken, Date.now());
+      if (!result.ok) {
+        return res.status(400).json({ success: false, error: result.error, realRisk: result.state });
+      }
+      res.json({ success: true, realRisk: result.state });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || String(err) });
     }

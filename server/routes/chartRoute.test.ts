@@ -109,4 +109,53 @@ describe('Chart Route - Non-supported WEEX symbol failover & error handling', ()
     expect(isWeexApiSupported('MSTU/USDT:USDT')).toBe(false);
     expect(isWeexApiSupported('MSTU/USDT')).toBe(false);
   });
+
+  it('handles synthetic TESTUSDT without querying WEEX or logging CHART ERROR', async () => {
+    const fetchSpy = vi.fn();
+    mockContext.getCcxtExchanges = vi.fn().mockReturnValue({
+      weex: { fetchOHLCV: fetchSpy, markets: {} }
+    });
+    router = createAiRoutes(mockContext);
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const handler = getHandler(router, '/chart/:exchange/:symbol*', 'get');
+    const req: any = {
+      params: { exchange: 'weex', symbol: 'TESTUSDT' },
+      query: { tf: '15m' }
+    };
+    const res = createMockRes();
+
+    await handler(req, res);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonData).toMatchObject({ success: true, data: [], unsupportedSymbol: true });
+    errSpy.mockRestore();
+  });
+
+  it('returns clean empty response without 500 or CHART ERROR when WEEX returns -1142 invalid symbol', async () => {
+    mockContext.getCcxtExchanges = vi.fn().mockReturnValue({
+      weex: {
+        markets: {},
+        fetchOHLCV: vi.fn().mockRejectedValue(new Error('weex {"code":-1142,"msg":"Parameter \'symbol\' is invalid."}'))
+      }
+    });
+    router = createAiRoutes(mockContext);
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const handler = getHandler(router, '/chart/:exchange/:symbol*', 'get');
+    const req: any = {
+      params: { exchange: 'weex', symbol: 'DELISTEDUSDT' },
+      query: { tf: '15m' }
+    };
+    const res = createMockRes();
+
+    await handler(req, res);
+
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonData).toMatchObject({ success: true, data: [], unsupportedSymbol: true });
+    errSpy.mockRestore();
+  });
 });

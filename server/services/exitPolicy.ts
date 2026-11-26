@@ -2,6 +2,8 @@ import type { CloseReasonCode } from './tradeSchema.ts';
 import type { CostModel } from './costModel.ts';
 import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 
+export const EXIT_LOGIC_VERSION = 2;
+
 export type ExitActionKind = 'HOLD' | 'MOVE_STOP' | 'PARTIAL_CLOSE' | 'FULL_CLOSE' | 'EMERGENCY_FULL_CLOSE';
 export type ExitDecisionKind = ExitActionKind;
 

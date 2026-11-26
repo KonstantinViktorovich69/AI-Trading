@@ -122,6 +122,11 @@ export interface GlobalSettings {
   aiDailyBudgetCalls?: number;
   evidenceUsesArchive?: boolean;
   disabledPatterns?: string[];
+  realRiskGuardEnabled?: boolean;
+  realStartingDepositUsd?: number;
+  realMaxDrawdownPct?: number;
+  realPerTradeRiskPct?: number;
+  evidenceRequiredExitLogicVersion?: number | null;
 }
 
 export function createDefaultGlobalSettings(instructions = DEFAULT_BASELINE_EXPERT_INSTRUCTIONS): GlobalSettings {
@@ -189,7 +194,12 @@ export function createDefaultGlobalSettings(instructions = DEFAULT_BASELINE_EXPE
     aiDailyBudgetEnabled: false,
     aiDailyBudgetCalls: 20,
     evidenceUsesArchive: false,
-    disabledPatterns: []
+    disabledPatterns: [],
+    realRiskGuardEnabled: true,
+    realStartingDepositUsd: 150,
+    realMaxDrawdownPct: 3,
+    realPerTradeRiskPct: 0.75,
+    evidenceRequiredExitLogicVersion: null
   };
 }
 

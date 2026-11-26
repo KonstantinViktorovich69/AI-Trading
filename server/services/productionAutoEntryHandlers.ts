@@ -28,6 +28,9 @@ export interface ProductionEntryParams {
   virtualBalance?: number;
   targetIsAutoLearning?: boolean;
   customCorrelationContext?: any;
+  exitLogicVersion?: number;
+  aiAvailableAtEntry?: boolean;
+  entryFlagsSnapshot?: Record<string, any>;
 }
 
 /**
@@ -54,6 +57,9 @@ export async function executeMainVirtualAutoEntry(
     virtualBalance: params.virtualBalance,
     targetIsAutoLearning: params.targetIsAutoLearning,
     customCorrelationContext: params.customCorrelationContext,
+    exitLogicVersion: params.exitLogicVersion,
+    aiAvailableAtEntry: params.aiAvailableAtEntry,
+    entryFlagsSnapshot: params.entryFlagsSnapshot,
     sourcePath: 'MAIN_VIRTUAL'
   };
 
@@ -90,6 +96,9 @@ export async function executeMainRealAutoEntry(
     tpStages: params.tpStages,
     gridOrders: params.gridOrders,
     customCorrelationContext: params.customCorrelationContext,
+    exitLogicVersion: params.exitLogicVersion,
+    aiAvailableAtEntry: params.aiAvailableAtEntry,
+    entryFlagsSnapshot: params.entryFlagsSnapshot,
     sourcePath: 'MAIN_REAL'
   };
 
@@ -126,6 +135,9 @@ export async function executeWorkerRealAutoEntry(
     tpStages: params.tpStages,
     gridOrders: params.gridOrders,
     customCorrelationContext: params.customCorrelationContext,
+    exitLogicVersion: params.exitLogicVersion,
+    aiAvailableAtEntry: params.aiAvailableAtEntry,
+    entryFlagsSnapshot: params.entryFlagsSnapshot,
     sourcePath: 'WORKER_REAL'
   };
 
@@ -164,6 +176,9 @@ export async function executeWorkerVirtualAutoEntry(
     virtualBalance: params.virtualBalance,
     targetIsAutoLearning: params.targetIsAutoLearning,
     customCorrelationContext: params.customCorrelationContext,
+    exitLogicVersion: params.exitLogicVersion,
+    aiAvailableAtEntry: params.aiAvailableAtEntry,
+    entryFlagsSnapshot: params.entryFlagsSnapshot,
     sourcePath: 'WORKER_VIRTUAL'
   };
 

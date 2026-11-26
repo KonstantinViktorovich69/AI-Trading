@@ -18,6 +18,7 @@ export interface EvidenceGateResult {
   profitFactor: number | null;
   requiredCostModelVersion: number;
   requiredFeaturesVersion: number;
+  requiredExitLogicVersion: number | null;
   checks: {
     minTradesOk: boolean;
     minDaysOk: boolean;
@@ -47,6 +48,11 @@ export function evaluateEvidenceGate(
   const modelSideAware = s.modelSideAwareFeatures === true;
   const requiredCostModelVersion = 2;
   const requiredFeaturesVersion = modelSideAware ? 2 : 1;
+  const rawReqExitVer = s.evidenceRequiredExitLogicVersion;
+  const requiredExitLogicVersion =
+    typeof rawReqExitVer === 'number' && Number.isFinite(rawReqExitVer) && rawReqExitVer >= 1
+      ? Math.floor(rawReqExitVer)
+      : null;
 
   const safeTrades = Array.isArray(trades) ? trades : [];
   const cleanTrades = safeTrades.filter(isCleanLearningTrade);
@@ -57,6 +63,10 @@ export function evaluateEvidenceGate(
     if (modelSideAware) {
       const fv = typeof t.featuresVersion === 'number' ? t.featuresVersion : 1;
       if (fv < requiredFeaturesVersion) return false;
+    }
+    if (requiredExitLogicVersion !== null) {
+      const elv = typeof t.exitLogicVersion === 'number' ? t.exitLogicVersion : 1;
+      if (elv < requiredExitLogicVersion) return false;
     }
     return true;
   });
@@ -156,6 +166,7 @@ export function evaluateEvidenceGate(
     profitFactor,
     requiredCostModelVersion,
     requiredFeaturesVersion,
+    requiredExitLogicVersion,
     checks: {
       minTradesOk,
       minDaysOk,

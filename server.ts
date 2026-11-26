@@ -87,6 +87,7 @@ import { systemMetricsCollector } from './server/services/systemMetricsCollector
 import { buildEvidenceReport } from './server/services/evidenceReport.ts';
 import { getAllLearningCells } from './server/services/learningCellService.ts';
 import { startPersistenceProbeTimer } from './server/services/persistenceProbe.ts';
+import { RealRiskGuard } from './server/services/realRiskGuard.ts';
 
 // Global error handlers with Sentry integration registered at the very start of lifecycle
 process.on('uncaughtException', (err) => {
@@ -649,6 +650,9 @@ let startOfDayBalance = initialSavedStartOfDay;
 let startOfDayRealBalance = 0;
 let lastRealDrawdownCheckTime = 0;
 let isCircuitBreakerActive = false;
+
+let realRiskGuard: RealRiskGuard;
+
 let committeeVetoShadowStats: { wouldHaveBlockedCount: number; totalRealEntriesChecked: number; sinceTimestamp: number } = {
   wouldHaveBlockedCount: 0,
   totalRealEntriesChecked: 0,
@@ -695,6 +699,15 @@ const tradeManagerService = new TradeManagerService({
   setStartOfWeekBalance: (val: number) => { startOfWeekBalance = val; },
   getIsCircuitBreakerActive: () => isCircuitBreakerActive,
   setIsCircuitBreakerActive: (val: boolean) => { isCircuitBreakerActive = val; },
+  isRealRiskGuardLocked: () => realRiskGuard.isLocked(),
+  onRealBalanceSample: (equityUsd: number, nowTs?: number) => {
+    const res = realRiskGuard.updateEquity(equityUsd, nowTs);
+    return {
+      tripped: res.tripped,
+      drawdownPct: res.drawdownPct,
+      reason: res.state.reason || undefined
+    };
+  },
   getApiHealth: () => apiHealth,
   commitPaperCloseTx: (params) => executePaperTradeCloseTransaction(dbAtomicStore, params),
   commitPaperDcaTx: (params) => executePaperTradeDcaTransaction(dbAtomicStore, params)
@@ -931,6 +944,14 @@ const settingsManager = new SettingsManager({
 
 const globalSettings = settingsManager.getSettings();
 const autopilotFailedSymbols = settingsManager.getAutopilotFailedSymbols();
+
+realRiskGuard = new RealRiskGuard({
+  getSettings: () => globalSettings
+});
+if (realRiskGuard.isLocked()) {
+  isCircuitBreakerActive = true;
+  console.warn(`[REAL RISK GUARD] Restored locked state from disk on startup: ${realRiskGuard.getState().reason || 'locked'}`);
+}
 
 function setExpertInstructions(newInstructions: string, author: 'USER' | 'RETROSPECTIVE' | 'AI_CHAT', reason?: string) {
   return settingsManager.setExpertInstructions(newInstructions, author, reason);
@@ -1285,7 +1306,10 @@ const autopilotEngineService = new AutopilotEngineService({
   calculateConfidenceProbability: (symbol: string, currentPrice: number, volume: number, side?: 'LONG' | 'SHORT') => calculateConfidenceProbability(symbol, currentPrice, volume, side),
   getApiHealth: () => apiHealth,
   commitPaperCloseTx: (params) => executePaperTradeCloseTransaction(dbAtomicStore, params),
-  commitPaperDcaTx: (params) => executePaperTradeDcaTransaction(dbAtomicStore, params)
+  commitPaperDcaTx: (params) => executePaperTradeDcaTransaction(dbAtomicStore, params),
+  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs),
+  sizeAndApproveRealTrade: (params) => realRiskGuard.sizeAndApproveRealTrade(params),
+  getAiGatewayHealth: () => aiGatewayService.getHealth()
 });
 
 async function runAutopilotAndVirtualTradeEntry() {
@@ -1456,7 +1480,8 @@ const realTradeContext: RealTradeRouterContext = {
   executeWithRetry: <T>(fn: () => Promise<T>, opName?: string, retries?: number, delay?: number) => executeWithRetry(fn, opName, retries, delay),
   formatFuturesSymbol: (symbol: string, exchange?: string) => formatFuturesSymbol(symbol, exchange),
   getGlobalTrueOhlcv: () => GLOBAL_TRUE_OHLCV,
-  getApiHealth: () => apiHealth
+  getApiHealth: () => apiHealth,
+  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs)
 };
 
 const log400 = (path: string, error: string) => {
@@ -1629,7 +1654,8 @@ const paperTradeContext = {
   getApiHealth: () => apiHealth,
   commitPaperOpenTx: (params: any) => executePaperTradeOpenTransaction(dbAtomicStore, params),
   commitPaperDcaTx: (params: any) => executePaperTradeDcaTransaction(dbAtomicStore, params),
-  commitPaperCloseTx: (params: any) => executePaperTradeCloseTransaction(dbAtomicStore, params)
+  commitPaperCloseTx: (params: any) => executePaperTradeCloseTransaction(dbAtomicStore, params),
+  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs)
 };
 
 const knowledgeContext: KnowledgeRouterContext = {
@@ -1717,7 +1743,16 @@ const systemContext: SystemRouterContext = {
   getApiHealth: () => apiHealth,
   getAiGatewayHealth: () => aiGatewayService.getHealth(),
   setExpertInstructions: (instructions: string, source: string, reason?: string) => setExpertInstructions(instructions, source as any, reason),
-  saveSettings: () => saveSettings()
+  saveSettings: () => saveSettings(),
+  getRealRiskHealth: (openRealTrades: any[], nowTs?: number) => realRiskGuard.getHealthSnapshot(openRealTrades, nowTs),
+  rearmRealRiskGuard: (confirmToken: string, nowTs?: number) => {
+    const res = realRiskGuard.rearm(confirmToken, nowTs);
+    if (res.ok) {
+      isCircuitBreakerActive = false;
+      startOfDayRealBalance = res.state.equity && res.state.equity > 0 ? res.state.equity : 0;
+    }
+    return res;
+  }
 };
 
 const debugContext: DebugRouterContext = {

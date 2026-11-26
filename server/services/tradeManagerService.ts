@@ -44,6 +44,8 @@ export interface TradeManagerServiceDependencies {
   setStartOfWeekBalance?: (val: number) => void;
   getIsCircuitBreakerActive?: () => boolean;
   setIsCircuitBreakerActive?: (val: boolean) => void;
+  isRealRiskGuardLocked?: () => boolean;
+  onRealBalanceSample?: (equityUsd: number, nowTs?: number) => { tripped: boolean; drawdownPct: number; reason?: string } | void;
   getApiHealth?: () => Record<string, any>;
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
@@ -199,7 +201,9 @@ export class TradeManagerService {
     if (today !== this.lastDayCheck) {
        this.setStartOfDayBalance(this.getVirtualBalance());
        this.setStartOfDayRealBalance(0);
-       this.setIsCircuitBreakerActive(false);
+       if (!this.deps.isRealRiskGuardLocked?.()) {
+         this.setIsCircuitBreakerActive(false);
+       }
        this.lastDayCheck = today;
        this.deps.saveBalanceDB();
     }
@@ -377,6 +381,7 @@ export class TradeManagerService {
       setStartOfWeekBalance: (val: number) => this.setStartOfWeekBalance(val),
       isCircuitBreakerActive: () => this.getIsCircuitBreakerActive(),
       triggerCircuitBreaker: (reason: string) => this.triggerCircuitBreaker(reason),
+      onRealBalanceSample: this.deps.onRealBalanceSample,
       getCcxtClient: this.deps.getCcxtClient,
       fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => this.fetchCachedRealBalance(client, type, force, context),
       saveTradeDB: this.deps.saveTradeDB,

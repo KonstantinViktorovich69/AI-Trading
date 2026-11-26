@@ -72,13 +72,15 @@ describe('persistenceProbe dual probe (tracked + gitignored)', () => {
     expect(ignoredAfterBoot.counter).toBe(43);
   });
 
-  it('keeps data/_persistence_probe_ignored.json in .gitignore without adding database.json or settings.json', () => {
+  it('keeps runtime probe, archive, and risk state in .gitignore without adding database.json or settings.json', () => {
     const gitignore = fs.readFileSync(path.resolve(process.cwd(), '.gitignore'), 'utf-8')
       .split(/\r?\n/)
       .map(l => l.trim());
     expect(gitignore).toContain('data/_persistence_probe_ignored.json');
+    expect(gitignore).toContain('data/_persistence_probe.json');
+    expect(gitignore).toContain('data/trades-archive.jsonl');
+    expect(gitignore).toContain('data/real_risk_state.json');
     expect(gitignore).not.toContain('database.json');
     expect(gitignore).not.toContain('settings.json');
-    expect(gitignore).not.toContain('data/trades-archive.jsonl');
   });
 });

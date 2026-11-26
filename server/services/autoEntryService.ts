@@ -3,6 +3,7 @@ import { type DecisionCorrelationContext } from './agentEngine.ts';
 import { type TradeAuditFields } from './tradeSchema.ts';
 import { type TradeIntent, type TradeSide, type TradeAction, type MarketType, type TradingMarketMode, type AllowedTradingDirections } from '../types/tradeIntent.ts';
 import { type FuturesExecutionPort, type SpotExecutionPort, type ApprovedExecutionIntent } from '../types/executionPorts.ts';
+import { EXIT_LOGIC_VERSION } from './exitPolicy.ts';
 
 export interface AutoEntryExecutionPort {
   futuresPort?: FuturesExecutionPort;
@@ -67,6 +68,9 @@ export interface AutoEntryParams {
   maxSameDirectionPositions?: number;
   sourcePath?: 'MAIN_VIRTUAL' | 'WORKER_VIRTUAL' | 'MAIN_REAL' | 'WORKER_REAL' | 'MAIN_REAL_STUB' | 'WORKER_REAL_STUB';
   features?: number[];
+  exitLogicVersion?: number;
+  aiAvailableAtEntry?: boolean;
+  entryFlagsSnapshot?: Record<string, any>;
 }
 
 export interface AutoEntryResult {
@@ -278,7 +282,10 @@ export async function runCanonicalAutoEntry(
       committeeSide: decision.committeeSide || (decision.approved ? decision.side : 'NEUTRAL'),
       executionSide: canonicalSide,
       gateDiagnostics: decision.gateDiagnostics,
-      sourcePath
+      sourcePath,
+      exitLogicVersion: typeof params.exitLogicVersion === 'number' ? params.exitLogicVersion : EXIT_LOGIC_VERSION,
+      ...(params.aiAvailableAtEntry !== undefined ? { aiAvailableAtEntry: Boolean(params.aiAvailableAtEntry) } : {}),
+      ...(params.entryFlagsSnapshot ? { entryFlagsSnapshot: params.entryFlagsSnapshot } : {})
     };
 
     // Durable pre-order intent persistence: MUST await before exchange call
@@ -640,7 +647,10 @@ export async function runCanonicalAutoEntry(
       committeeSide: decision.committeeSide || (decision.approved ? decision.side : 'NEUTRAL'),
       executionSide: canonicalSide,
       gateDiagnostics: decision.gateDiagnostics,
-      sourcePath
+      sourcePath,
+      exitLogicVersion: typeof params.exitLogicVersion === 'number' ? params.exitLogicVersion : EXIT_LOGIC_VERSION,
+      ...(params.aiAvailableAtEntry !== undefined ? { aiAvailableAtEntry: Boolean(params.aiAvailableAtEntry) } : {}),
+      ...(params.entryFlagsSnapshot ? { entryFlagsSnapshot: params.entryFlagsSnapshot } : {})
     };
 
     if (params.targetIsAutoLearning) {

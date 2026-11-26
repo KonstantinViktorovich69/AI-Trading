@@ -38,6 +38,7 @@ export interface VirtualTradeEngineDependencies {
   setStartOfWeekBalance: (val: number) => void;
   isCircuitBreakerActive: () => boolean;
   triggerCircuitBreaker: (reason: string) => Promise<void>;
+  onRealBalanceSample?: (equityUsd: number, nowTs?: number) => { tripped: boolean; drawdownPct: number; reason?: string } | void;
   getCcxtClient: (config: any) => any;
   fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => Promise<any>;
   saveTradeDB: (trade: any, immediate?: boolean) => Promise<void>;
@@ -166,24 +167,33 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     deps.saveBalanceDB?.();
   }
 
-  // Check real exchange daily drawdown if api is active
+  // Check real exchange drawdown if api is active (reuses single 60s poll, zero extra HTTP calls)
   try {
     const config = globalSettings.exchangeApiConfig;
-    if (!deps.isCircuitBreakerActive() && config && config.isEnabled && config.apiKey && (Date.now() - lastRealDrawdownCheckTime >= 60000)) {
-      lastRealDrawdownCheckTime = Date.now();
+    if (config && config.isEnabled && config.apiKey && (Date.now() - lastRealDrawdownCheckTime >= 60000)) {
+      const sampleNow = Date.now();
+      lastRealDrawdownCheckTime = sampleNow;
       const client = deps.getCcxtClient(config);
       if (client) {
         const defaultType = config.exchange === 'weex' ? 'swap' : 'future';
         const balance = await deps.fetchCachedRealBalance(client, defaultType, false, 'fetchBalance for daily drawdown check').catch(() => null);
         if (balance) {
           const usdt = balance.USDT?.total || 0;
-          let startOfDayRealBalance = deps.getStartOfDayRealBalance();
-          if (startOfDayRealBalance <= 0) {
-            deps.setStartOfDayRealBalance(usdt);
-          } else if (usdt > 0) {
-            const realDeltaPercent = ((usdt - startOfDayRealBalance) / startOfDayRealBalance) * 100;
-            if (realDeltaPercent <= -3.0) {
-              await deps.triggerCircuitBreaker(`Real Account Drawdown Limit (-3.0%) breached! Available: ${usdt.toFixed(2)} USDT (Day start: ${startOfDayRealBalance.toFixed(2)} USDT)`);
+          if (deps.onRealBalanceSample && usdt > 0) {
+            const guardRes = deps.onRealBalanceSample(usdt, sampleNow);
+            if (guardRes && guardRes.tripped && !deps.isCircuitBreakerActive()) {
+              await deps.triggerCircuitBreaker(guardRes.reason || `RealRiskGuard Drawdown Limit breached! Equity: ${usdt.toFixed(2)} USDT`);
+            }
+          }
+          if (!deps.isCircuitBreakerActive()) {
+            let startOfDayRealBalance = deps.getStartOfDayRealBalance();
+            if (startOfDayRealBalance <= 0) {
+              deps.setStartOfDayRealBalance(usdt);
+            } else if (usdt > 0) {
+              const realDeltaPercent = ((usdt - startOfDayRealBalance) / startOfDayRealBalance) * 100;
+              if (realDeltaPercent <= -3.0) {
+                await deps.triggerCircuitBreaker(`Real Account Drawdown Limit (-3.0%) breached! Available: ${usdt.toFixed(2)} USDT (Day start: ${startOfDayRealBalance.toFixed(2)} USDT)`);
+              }
             }
           }
         }

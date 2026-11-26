@@ -62,8 +62,10 @@ export interface EvidenceReport {
   cleanTrades: number;
   excludedTrades: number;
   protectedPatternsPolicy: string;
+  requiredExitLogicVersion?: number | null;
   evidenceGate: EvidenceGateResult;
   byCostModelVersion: Record<string, CostModelEvidenceBreakdown>;
+  byExitLogicVersion?: Record<string, CohortStats>;
   cells: EvidenceCellSummary[];
 }
 
@@ -214,7 +216,29 @@ export function buildEvidenceReport(
   const closedTrades = safeTrades.filter(
     (t) => t && (t.status === 'CLOSED' || t.status === 'closed' || !!t.closeTime || !!t.closedAt)
   );
-  const cleanTrades = safeTrades.filter(isCleanLearningTrade);
+  const s = settings || {};
+  const rawReqExitVer = s.evidenceRequiredExitLogicVersion;
+  const requiredExitLogicVersion =
+    typeof rawReqExitVer === 'number' && Number.isFinite(rawReqExitVer) && rawReqExitVer >= 1
+      ? Math.floor(rawReqExitVer)
+      : null;
+
+  const allCleanTrades = safeTrades.filter(isCleanLearningTrade);
+  const byExitBuckets: Record<string, any[]> = {};
+  for (const t of allCleanTrades) {
+    const elv = typeof t.exitLogicVersion === 'number' ? t.exitLogicVersion : 1;
+    const label = `v${elv}`;
+    if (!byExitBuckets[label]) byExitBuckets[label] = [];
+    byExitBuckets[label].push(t);
+  }
+  const byExitLogicVersion: Record<string, CohortStats> = {};
+  for (const [label, list] of Object.entries(byExitBuckets)) {
+    byExitLogicVersion[label] = computeCohortStats(list, `evidence:exitLogic:${label}`);
+  }
+
+  const cleanTrades = requiredExitLogicVersion !== null
+    ? allCleanTrades.filter((t) => (typeof t.exitLogicVersion === 'number' ? t.exitLogicVersion : 1) >= requiredExitLogicVersion)
+    : allCleanTrades;
 
   const byCostVersionBuckets: Record<number, any[]> = {};
   for (const t of cleanTrades) {
@@ -230,7 +254,6 @@ export function buildEvidenceReport(
     byCostModelVersion[label] = buildCohortBreakdown(list, label, vNum);
   }
 
-  const s = settings || {};
   const policy: 'PENALIZE_ONLY' | 'FULL' | 'IGNORE' = (s.learningProtectedPatternsPolicy as any) ?? 'PENALIZE_ONLY';
 
   let cellSource = learningCellsMap && Object.keys(learningCellsMap).length > 0
@@ -275,8 +298,10 @@ export function buildEvidenceReport(
     cleanTrades: cleanTrades.length,
     excludedTrades: closedTrades.length - cleanTrades.length,
     protectedPatternsPolicy: policy,
+    requiredExitLogicVersion,
     evidenceGate: evaluateEvidenceGate(safeTrades, s, nowTs),
     byCostModelVersion,
+    byExitLogicVersion,
     cells
   };
 

@@ -157,6 +157,7 @@ export async function trainQuantModel(context: QuantModelTrainerContext): Promis
     const deadZone = context.deadZonePct ?? DEFAULT_DEAD_ZONE_PNL_PCT;
     const closedTrades = virtualTrades.filter(t => {
       if (t.status !== 'CLOSED' || t.gapAffected) return false;
+      if ((t as any).legacyCohort === true || (t as any).source === 'recovered') return false;
       const outcome = (t as any).outcome !== undefined 
         ? (t as any).outcome 
         : ((t.pnlPercent !== undefined && t.pnlPercent > 0) || (t.pnl !== undefined && t.pnl > 0) ? 1 : 0);

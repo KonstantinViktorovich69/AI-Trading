@@ -30,7 +30,12 @@ const FORBIDDEN_AI_SETTINGS_KEYS = [
   'evidenceGateMinTrades',
   'evidenceGateMinDays',
   'evidenceGateMaxDrawdownPct',
-  'staleDataPauseSec'
+  'staleDataPauseSec',
+  'realRiskGuardEnabled',
+  'realStartingDepositUsd',
+  'realMaxDrawdownPct',
+  'realPerTradeRiskPct',
+  'evidenceRequiredExitLogicVersion'
 ];
 
 export function sanitizeAiSettingsUpdate(updates: any, sourceLabel: string): any {
@@ -336,6 +341,29 @@ export function createSettingsRouter(ctx: SettingsRouterContext): Router {
     if (req.body.evidenceUsesArchive !== undefined) {
       globalSettings.evidenceUsesArchive = !!req.body.evidenceUsesArchive;
     }
+    if (req.body.realRiskGuardEnabled !== undefined) {
+      globalSettings.realRiskGuardEnabled = !!req.body.realRiskGuardEnabled;
+    }
+    if (req.body.realStartingDepositUsd !== undefined) {
+      const v = Number(req.body.realStartingDepositUsd);
+      if (Number.isFinite(v) && v >= 10 && v <= 1000000) globalSettings.realStartingDepositUsd = Number(v.toFixed(2));
+    }
+    if (req.body.realMaxDrawdownPct !== undefined) {
+      const v = Number(req.body.realMaxDrawdownPct);
+      if (Number.isFinite(v) && v >= 0.5 && v <= 50) globalSettings.realMaxDrawdownPct = Number(v.toFixed(2));
+    }
+    if (req.body.realPerTradeRiskPct !== undefined) {
+      const v = Number(req.body.realPerTradeRiskPct);
+      if (Number.isFinite(v) && v >= 0.1 && v <= 10) globalSettings.realPerTradeRiskPct = Number(v.toFixed(2));
+    }
+    if (req.body.evidenceRequiredExitLogicVersion !== undefined) {
+      if (req.body.evidenceRequiredExitLogicVersion === null || req.body.evidenceRequiredExitLogicVersion === '') {
+        globalSettings.evidenceRequiredExitLogicVersion = null;
+      } else {
+        const v = Number(req.body.evidenceRequiredExitLogicVersion);
+        if (Number.isFinite(v) && v >= 1) globalSettings.evidenceRequiredExitLogicVersion = Math.floor(v);
+      }
+    }
     if (req.body.disabledPatterns !== undefined && Array.isArray(req.body.disabledPatterns)) {
       const seenPatterns = new Set<string>();
       const cleanedPatterns: string[] = [];
@@ -581,7 +609,9 @@ export function createSettingsRouter(ctx: SettingsRouterContext): Router {
       });
 
       let resultJson: any = { explanation: "", updatedSettings: {} };
-      if (response && response.text) {
+      if ((response as any)?.isFallback) {
+        resultJson.explanation = `ИИ-ревизор временно недоступен (${(response as any).fallbackReason || 'квота/кулдаун'}). Настройки не изменены.`;
+      } else if (response && response.text) {
         const rawText = response.text.trim();
         let parsed: any = null;
         try {

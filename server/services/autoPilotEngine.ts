@@ -23,6 +23,7 @@ import { evaluateSessionFilter } from './sessionTradingService.ts';
 import { evaluateEvidenceGate } from './evidenceGate.ts';
 import { resolveEvidenceTrades } from './tradeArchive.ts';
 import { formatPricePrecision } from '../utils/pricePrecision.ts';
+import { EXIT_LOGIC_VERSION } from './exitPolicy.ts';
 
 export interface AutoPilotEngineDependencies {
   getGlobalSettings: () => any;
@@ -64,6 +65,9 @@ export interface AutoPilotEngineDependencies {
   getApiHealth?: () => Record<string, any>;
   getTickerTimestamp?: () => number | undefined;
   getBtcOhlcvTimestamp?: () => number | undefined;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number };
+  getAiGatewayHealth?: () => any;
 }
 
 export interface CandidateQueueOptions {
@@ -170,6 +174,20 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
     const symbolsUndergoingRealOpen = deps.getSymbolsUndergoingRealOpen();
     const isCircuitBreakerActive = deps.isCircuitBreakerActive();
     const committeeVetoShadowStats = deps.committeeVetoShadowStats;
+
+    const aiHealthSnap = deps.getAiGatewayHealth ? deps.getAiGatewayHealth() : null;
+    const aiAvailableAtEntry = aiHealthSnap
+      ? Boolean(
+          !aiHealthSnap.cooldownActive &&
+          aiHealthSnap.serverKeyConfigured &&
+          !(aiHealthSnap.dailyBudget?.enabled && aiHealthSnap.dailyBudget.usedTotal >= aiHealthSnap.dailyBudget.limit)
+        )
+      : undefined;
+    const entryFlagsSnapshot = {
+      btcFreshnessFastLoopEnabled: !!globalSettings.btcFreshnessFastLoopEnabled,
+      evidenceUsesArchive: !!globalSettings.evidenceUsesArchive,
+      disabledPatterns: Array.isArray(globalSettings.disabledPatterns) ? [...globalSettings.disabledPatterns] : []
+    };
 
     const targetIsAutoLearning = globalSettings.tradingMode !== 'virtual';
     const marketRegime = cacheSignals.marketRegime || 'NEUTRAL';
@@ -1062,7 +1080,10 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                             })(),
                             targetIsAutoLearning,
                             virtualBalance,
-                            features: currentQuantFeatures
+                            features: currentQuantFeatures,
+                            exitLogicVersion: EXIT_LOGIC_VERSION,
+                            aiAvailableAtEntry,
+                            entryFlagsSnapshot
                         }, {
                             executionPort: autoEntryPort,
                             hunterDecision: mainVirtualHunterDecision,
@@ -1201,6 +1222,13 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
         if (globalSettings.tradingMode === 'real' && config && config.isEnabled && config.apiKey && !isDailyLimitExceeded) {
             if (isCircuitBreakerActive) {
                 continue;
+            }
+            if (deps.canOpenRealEntry) {
+                const realGuardDecision = deps.canOpenRealEntry();
+                if (!realGuardDecision.allowed) {
+                    try { incFunnel('real_risk', realGuardDecision.reason || 'real_guard_locked', symbol); } catch {}
+                    continue;
+                }
             }
             const isCommitteeConsensusCheckEnabled = globalSettings.isCommitteeConsensusCheckEnabled !== false;
             const verdict = currentSig.judgeDecision || '';
@@ -1450,23 +1478,45 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                             }
 
                             const finalStreakMultiplier = streakSizeMultiplierForReal * sizeMultiplierReal;
-                            let totalMargin = Number(Math.max(20.0, Math.min(realBalanceUSDT * maxFraction, Math.min(standardMargin, targetRealMargin)) * portfolioOverexposureMultiplier * challengeRiskMultiplier * finalStreakMultiplier * (currentSig.sctoSizeMultiplier || 1.0)).toFixed(1));
+                            const rawDesiredMargin = Math.min(realBalanceUSDT * maxFraction, Math.min(standardMargin, targetRealMargin)) * portfolioOverexposureMultiplier * challengeRiskMultiplier * finalStreakMultiplier * (currentSig.sctoSizeMultiplier || 1.0);
+                            const realGuardActive = Boolean(deps.sizeAndApproveRealTrade && globalSettings.realRiskGuardEnabled !== false);
+                            let totalMargin = 0;
 
-                            if (totalMargin < 20.0) { 
-                                if (realBalanceUSDT < 20.0) {
-                                    console.log(`[REAL AUTOPILOT] Trade for ${symbol} blocked: insufficient balance ($${realBalanceUSDT.toFixed(2)} USDT) to cover minimum margin ($20.00 USDT)`);
+                            if (realGuardActive && deps.sizeAndApproveRealTrade) {
+                                const openRealTradesNow = virtualTrades.filter(t => t && t.status === 'OPEN' && t.isReal === true);
+                                const sizingRes = deps.sizeAndApproveRealTrade({
+                                    marginUsd: Math.max(5.0, rawDesiredMargin),
+                                    leverage: Math.max(5, adaptiveLeverageReal),
+                                    slDistFrac: slPctVal,
+                                    openRealTrades: openRealTradesNow
+                                });
+                                if (!sizingRes.approved) {
+                                    try { incFunnel('real_risk', sizingRes.reason || 'real_guard_rejected', symbol); } catch {}
+                                    console.log(`[REAL AUTOPILOT] Trade for ${symbol} blocked by RealRiskGuard: ${sizingRes.reason}`);
                                     return;
                                 }
-                                totalMargin = 20.0; 
-                            }
-                            if (totalMargin > realBalanceUSDT * 0.9) {
-                                totalMargin = Number((realBalanceUSDT * 0.9).toFixed(1));
-                                if (totalMargin < 5.0) {
-                                    console.log(`[REAL AUTOPILOT] Trade for ${symbol} blocked: extreme margin exhaustion ($${totalMargin} USDT vs balance $${realBalanceUSDT} USDT)`);
-                                    return;
+                                totalMargin = sizingRes.cappedMarginUsd;
+                                if (totalMargin > realBalanceUSDT * 0.9) {
+                                    totalMargin = Number((realBalanceUSDT * 0.9).toFixed(2));
+                                }
+                            } else {
+                                totalMargin = Number(Math.max(20.0, rawDesiredMargin).toFixed(1));
+                                if (totalMargin < 20.0) {
+                                    if (realBalanceUSDT < 20.0) {
+                                        console.log(`[REAL AUTOPILOT] Trade for ${symbol} blocked: insufficient balance ($${realBalanceUSDT.toFixed(2)} USDT) to cover minimum margin ($20.00 USDT)`);
+                                        return;
+                                    }
+                                    totalMargin = 20.0;
+                                }
+                                if (totalMargin > realBalanceUSDT * 0.9) {
+                                    totalMargin = Number((realBalanceUSDT * 0.9).toFixed(1));
+                                    if (totalMargin < 5.0) {
+                                        console.log(`[REAL AUTOPILOT] Trade for ${symbol} blocked: extreme margin exhaustion ($${totalMargin} USDT vs balance $${realBalanceUSDT} USDT)`);
+                                        return;
+                                    }
                                 }
                             }
-                            if (totalMargin >= 20.0) {
+                            if ((realGuardActive && totalMargin > 0) || totalMargin >= 20.0) {
                                 const realImbVal = orderBookImbalance[normalizeSymbol(symbol)]?.imbalance ?? 50;
                                 const step1Amount = totalMargin;
                                 const realLeverage = Math.max(5, adaptiveLeverageReal);
@@ -1680,7 +1730,10 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                                 { price: formatNumericPrice(price + (validatedRealIntent.side === 'SHORT' ? 1 : -1) * (slDistVal * 0.5)), amount: Number((step1Amount * 0.20 * dcaMultFactor).toFixed(1)), executed: false },
                                                 { price: formatNumericPrice(price + (validatedRealIntent.side === 'SHORT' ? 1 : -1) * (slDistVal * 1.0)), amount: Number((step1Amount * 0.30 * dcaMultFactor).toFixed(1)), executed: false }
                                             ];
-                                        })()
+                                        })(),
+                                        exitLogicVersion: EXIT_LOGIC_VERSION,
+                                        aiAvailableAtEntry,
+                                        entryFlagsSnapshot
                                     }, {
                                         executionPort: realExecutionPort,
                                         hunterDecision: mainRealHunterDecision,

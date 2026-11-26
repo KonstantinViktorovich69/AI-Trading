@@ -56,6 +56,9 @@ export function netReturnPct(t: any): number {
 export function isCleanLearningTrade(t: any): boolean {
   if (!t) return false;
 
+  // Legacy / recovered cohort excluded from Evidence Gate, learning cells & ML
+  if (t.legacyCohort === true || t.source === 'recovered') return false;
+
   // 1. Must be CLOSED
   const isClosed = t.status === 'CLOSED' || t.status === 'closed' || !!t.closeTime || !!t.closedAt;
   if (!isClosed) return false;

@@ -7,6 +7,7 @@ import { isEntryPaused } from '../services/entryGate.ts';
 import { evaluateEvidenceGate } from '../services/evidenceGate.ts';
 import { resolveEvidenceTrades } from '../services/tradeArchive.ts';
 import { formatPricePrecision } from '../utils/pricePrecision.ts';
+import { EXIT_LOGIC_VERSION } from '../services/exitPolicy.ts';
 
 export interface PaperTradeRouterContext {
   getVirtualTrades: () => any[];
@@ -49,6 +50,7 @@ export interface PaperTradeRouterContext {
   commitPaperOpenTx?: (params: { tradeId: string; entryIntentId: string; correlationId: string; margin: number; trade: any; initialBalanceFallback?: number }) => Promise<any>;
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
 }
 
 export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
@@ -441,6 +443,16 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
       
       let finalEntryPrice = entryPrice;
       if (isReal) {
+        if (ctx.canOpenRealEntry) {
+          const guardDecision = ctx.canOpenRealEntry();
+          if (!guardDecision.allowed) {
+            return res.status(403).json({
+              success: false,
+              error: `Real entry blocked by RealRiskGuard: ${guardDecision.reason || 'locked'}`,
+              reason: guardDecision.reason
+            });
+          }
+        }
         // T7.1: Evidence Gate for real trading entries (virtual entries bypass this)
         const evidenceGate = evaluateEvidenceGate(resolveEvidenceTrades(virtualTrades, globalSettings), globalSettings);
         if (!evidenceGate.passed) {
@@ -568,6 +580,7 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
       newTrade.decisionSource = mode === 'AUTO' ? 'AUTOPILOT_CANONICAL' : 'MANUAL';
       newTrade.strategyId = 'CANONICAL_QUANT_SCALP_V2';
       newTrade.strategyVersion = '2.1.0';
+      newTrade.exitLogicVersion = EXIT_LOGIC_VERSION;
       newTrade.stateRevision = ctx.getAtomicStoreRevision();
       if (isAutoLearning) {
         newTrade.isAutoLearning = true;

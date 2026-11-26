@@ -30,6 +30,7 @@ export interface RealTradeRouterContext {
   formatFuturesSymbol?: (symbol: string, exchange?: string) => string;
   getGlobalTrueOhlcv?: () => Record<string, any>;
   getApiHealth?: () => Record<string, any>;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
 }
 
 export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
@@ -66,6 +67,18 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
         success: false,
         error: `Real trading paused due to stale market data: ${pauseStatus.reason}`
       });
+    }
+
+    // N1: RealRiskGuard gate on real trade open
+    if (ctx.canOpenRealEntry) {
+      const guardDecision = ctx.canOpenRealEntry();
+      if (!guardDecision.allowed) {
+        return res.status(403).json({
+          success: false,
+          error: `Real entry blocked by RealRiskGuard: ${guardDecision.reason || 'locked'}`,
+          reason: guardDecision.reason
+        });
+      }
     }
 
     // Жесткое ограничение для реальной торговли: не более 6 открытых сделок и не более 3 в одном направлении

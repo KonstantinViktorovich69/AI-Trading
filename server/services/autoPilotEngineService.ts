@@ -45,6 +45,9 @@ export interface AutopilotEngineServiceDependencies {
   getBtcOhlcvTimestamp?: () => number | undefined;
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number };
+  getAiGatewayHealth?: () => any;
 }
 
 export class AutopilotEngineService {
@@ -108,7 +111,10 @@ export class AutopilotEngineService {
       calculateConfidenceProbability: this.deps.calculateConfidenceProbability,
       getApiHealth: this.deps.getApiHealth,
       getTickerTimestamp: this.deps.getTickerTimestamp,
-      getBtcOhlcvTimestamp: this.deps.getBtcOhlcvTimestamp
+      getBtcOhlcvTimestamp: this.deps.getBtcOhlcvTimestamp,
+      canOpenRealEntry: this.deps.canOpenRealEntry,
+      sizeAndApproveRealTrade: this.deps.sizeAndApproveRealTrade,
+      getAiGatewayHealth: this.deps.getAiGatewayHealth
     };
 
     await runAutopilotAndVirtualTradeEntry(autopilotDeps);

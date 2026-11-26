@@ -547,6 +547,11 @@ ${memoryString}
           config: { responseMimeType: "application/json" }
         });
 
+        if ((aiResponse as any)?.isFallback) {
+          await executeRuleBasedTradeFallback(trade, currentPrice, pnlPct, pnlUsd, deps.getVirtualBalance(), true, deps);
+          continue;
+        }
+
         const result = safeJsonParse(aiResponse.text, { action: "HOLD", advice: "Позиция удерживается в рамках тренда." });
 
         trade.lastAiCheck = now;
