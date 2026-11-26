@@ -17,6 +17,45 @@ import { aiGatewayService } from '../services/aiOrchestrator.ts';
 import { SCANNER_PATTERN_NAMES, getUnknownDisabledPatterns } from '../services/marketSignalScanner.ts';
 import { EXIT_LOGIC_VERSION } from '../services/exitPolicy.ts';
 
+export function getNextGeminiQuotaResetUtc(nowMs: number = Date.now()): string {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+  const partsToObj = (ms: number) => {
+    const parts = fmt.formatToParts(new Date(ms));
+    const map: Record<string, number> = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = Number(p.value);
+    }
+    return {
+      year: map.year,
+      month: map.month,
+      day: map.day,
+      hour: map.hour === 24 ? 0 : map.hour,
+      minute: map.minute,
+      second: map.second
+    };
+  };
+  const cur = partsToObj(nowMs);
+  const targetDayUtc = Date.UTC(cur.year, cur.month - 1, cur.day + 1, 0, 0, 0, 0);
+  let candidate = targetDayUtc + 8 * 3600_000;
+  for (let i = 0; i < 3; i++) {
+    const p = partsToObj(candidate);
+    const representedUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, 0);
+    const diff = targetDayUtc - representedUtc;
+    if (diff === 0) break;
+    candidate += diff;
+  }
+  return new Date(candidate).toISOString();
+}
+
 export interface SystemRouterContext {
   getVirtualTrades: () => any[];
   getKnowledgeBase: () => any[];
@@ -539,9 +578,8 @@ export function createSystemRouter(ctx: SystemRouterContext): Router {
       else if (aiHealth.cooldownActive) tradingWithoutAiReason = aiHealth.lastError?.status === 429 ? 'QUOTA_429' : (aiHealth.lastError?.code || 'COOLDOWN_ACTIVE');
       else if (budgetExhausted) tradingWithoutAiReason = 'DAILY_BUDGET_EXHAUSTED';
 
-      const nowDate = new Date(now);
       const nextResetUtc = tradingWithoutAiActive
-        ? new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate() + 1)).toISOString()
+        ? getNextGeminiQuotaResetUtc(now)
         : null;
 
       const realRisk = ctx.getRealRiskHealth

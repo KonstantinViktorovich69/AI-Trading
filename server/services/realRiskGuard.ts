@@ -14,6 +14,13 @@ export interface RealRiskConfig {
   perTradeRiskPct: number;
 }
 
+export interface RearmHistoryEntry {
+  timestamp: number;
+  equity: number | null;
+  previousHwm: number;
+  previousReason: string | null;
+}
+
 export interface RealRiskState {
   hwm: number;
   equity: number | null;
@@ -22,6 +29,8 @@ export interface RealRiskState {
   lockedAt: number | null;
   reason: string | null;
   lastRearmedAt: number | null;
+  rearmCount: number;
+  rearmHistory: RearmHistoryEntry[];
 }
 
 export interface RealRiskUpdateResult {
@@ -106,6 +115,159 @@ export function computeOpenRealRiskUsd(openTrades: any[]): number {
   return Number(sum.toFixed(4));
 }
 
+export function computeSymbolMinNotionalUsd(
+  market: any,
+  price: number,
+  exchange?: string,
+  defaultMinNotionalUsd: number = REAL_MIN_NOTIONAL_USD
+): number {
+  const safeDefault = Number.isFinite(defaultMinNotionalUsd) && defaultMinNotionalUsd > 0
+    ? defaultMinNotionalUsd
+    : REAL_MIN_NOTIONAL_USD;
+  if (!market || typeof market !== 'object') return safeDefault;
+
+  const exNorm = String(exchange || '').toLowerCase();
+  const rawContractSize = Number(market.contractSize);
+  const contractSize = exNorm !== 'weex' && Number.isFinite(rawContractSize) && rawContractSize > 0
+    ? rawContractSize
+    : 1;
+
+  const minAmount = Number(market?.limits?.amount?.min);
+  const minFromAmount = (Number.isFinite(minAmount) && minAmount > 0 && Number.isFinite(price) && price > 0)
+    ? minAmount * price * contractSize
+    : 0;
+
+  const minCost = Number(market?.limits?.cost?.min);
+  const minFromCost = (Number.isFinite(minCost) && minCost > 0) ? minCost : 0;
+
+  return Number(Math.max(safeDefault, minFromAmount, minFromCost).toFixed(4));
+}
+
+function normalizeSymbolKey(sym: string): string {
+  return String(sym || '').replace(/[/:]/g, '').toUpperCase();
+}
+
+export function computeRealEquityUsd(params: {
+  balance: any;
+  openRealTrades?: any[];
+  realPositions?: any[];
+  wsTickers?: Record<string, any>;
+  globalCcxtTickers?: Record<string, any>;
+  includeUnrealizedPnl?: boolean;
+}): { walletBalanceUsd: number; unrealizedPnlUsd: number; equityUsd: number; source: 'wallet_only' | 'exchange_balance_info' | 'exchange_positions' | 'ticker_mark' } {
+  const balance = params.balance;
+  const walletBalanceUsd = Number(balance?.USDT?.total ?? balance?.total?.USDT ?? 0) || 0;
+  if (params.includeUnrealizedPnl === false) {
+    return {
+      walletBalanceUsd,
+      unrealizedPnlUsd: 0,
+      equityUsd: Number(Math.max(0, walletBalanceUsd).toFixed(4)),
+      source: 'wallet_only'
+    };
+  }
+
+  // 1. Check WEEX raw balance.info array/dict (`unrealizePnl` / `unrealizedPnl`)
+  const infoList = Array.isArray(balance?.info)
+    ? balance.info
+    : (Array.isArray(balance?.info?.balances) ? balance.info.balances : (balance?.info && typeof balance.info === 'object' ? [balance.info] : []));
+  const usdtInfo = infoList.find((item: any) => {
+    const asset = String(item?.asset ?? item?.coinName ?? item?.currency ?? 'USDT').toUpperCase();
+    return asset === 'USDT';
+  });
+  const rawInfoUnrealized = Number(usdtInfo?.unrealizePnl ?? usdtInfo?.unrealizedPnl ?? NaN);
+  const openRealTrades = Array.isArray(params.openRealTrades)
+    ? params.openRealTrades.filter(t => t && t.status === 'OPEN' && t.isReal)
+    : [];
+
+  if (Number.isFinite(rawInfoUnrealized) && (Math.abs(rawInfoUnrealized) > 0 || openRealTrades.length === 0)) {
+    return {
+      walletBalanceUsd,
+      unrealizedPnlUsd: Number(rawInfoUnrealized.toFixed(4)),
+      equityUsd: Number(Math.max(0, walletBalanceUsd + rawInfoUnrealized).toFixed(4)),
+      source: 'exchange_balance_info'
+    };
+  }
+
+  // 2. Check cached/fetched exchange positions unrealizedPnl if available
+  const positions = Array.isArray(params.realPositions) ? params.realPositions : [];
+  if (positions.length > 0) {
+    let posUnrealized = 0;
+    let hasAnyPosPnl = false;
+    for (const p of positions) {
+      if (!p || !(Number(p.contracts || 0) > 0)) continue;
+      const u = Number(p.unrealizedPnl ?? p.info?.unrealizePnl ?? NaN);
+      if (Number.isFinite(u)) {
+        posUnrealized += u;
+        hasAnyPosPnl = true;
+      }
+    }
+    if (hasAnyPosPnl && (Math.abs(posUnrealized) > 0 || openRealTrades.length === 0)) {
+      return {
+        walletBalanceUsd,
+        unrealizedPnlUsd: Number(posUnrealized.toFixed(4)),
+        equityUsd: Number(Math.max(0, walletBalanceUsd + posUnrealized).toFixed(4)),
+        source: 'exchange_positions'
+      };
+    }
+  }
+
+  // 3. Fallback mark-to-market from open real trades and cached tickers (zero extra HTTP)
+  if (openRealTrades.length > 0) {
+    let markUnrealized = 0;
+    const findPrice = (sym: string): number => {
+      const target = normalizeSymbolKey(sym);
+      const sources = [
+        ...(params.wsTickers ? Object.values(params.wsTickers) : []),
+        ...(params.globalCcxtTickers ? Object.values(params.globalCcxtTickers) : [])
+      ];
+      for (const map of sources) {
+        if (!map || typeof map !== 'object') continue;
+        const direct = (map as any)[sym] || (map as any)[target];
+        if (direct && Number(direct.last || direct.close || 0) > 0) {
+          return Number(direct.last || direct.close);
+        }
+        for (const k of Object.keys(map)) {
+          if (normalizeSymbolKey(k) === target) {
+            const tick = (map as any)[k];
+            if (tick && Number(tick.last || tick.close || 0) > 0) {
+              return Number(tick.last || tick.close);
+            }
+          }
+        }
+      }
+      return 0;
+    };
+
+    for (const t of openRealTrades) {
+      const entry = Number(t.entryPrice || 0);
+      const margin = Number(t.margin ?? t.amount ?? 0);
+      const lev = Math.max(1, Number(t.leverage || 1));
+      if (entry <= 0 || margin <= 0) continue;
+      const mark = findPrice(t.symbol) || Number(t.currentPrice || 0);
+      if (!(mark > 0)) continue;
+      const isShort = String(t.side || 'LONG').toUpperCase() === 'SHORT';
+      const diffFrac = isShort ? (entry - mark) / entry : (mark - entry) / entry;
+      markUnrealized += diffFrac * margin * lev;
+    }
+
+    if (Math.abs(markUnrealized) > 0) {
+      return {
+        walletBalanceUsd,
+        unrealizedPnlUsd: Number(markUnrealized.toFixed(4)),
+        equityUsd: Number(Math.max(0, walletBalanceUsd + markUnrealized).toFixed(4)),
+        source: 'ticker_mark'
+      };
+    }
+  }
+
+  return {
+    walletBalanceUsd,
+    unrealizedPnlUsd: 0,
+    equityUsd: Number(Math.max(0, walletBalanceUsd).toFixed(4)),
+    source: 'wallet_only'
+  };
+}
+
 export class RealRiskGuard {
   private stateFilePath: string;
   private getSettings: () => any;
@@ -130,7 +292,9 @@ export class RealRiskGuard {
       locked: false,
       lockedAt: null,
       reason: null,
-      lastRearmedAt: null
+      lastRearmedAt: null,
+      rearmCount: 0,
+      rearmHistory: []
     };
 
     try {
@@ -146,6 +310,12 @@ export class RealRiskGuard {
       const loadedHwm = typeof parsed.hwm === 'number' && Number.isFinite(parsed.hwm) && parsed.hwm > 0
         ? parsed.hwm
         : cfg.startingDepositUsd;
+      const loadedHistory = Array.isArray(parsed.rearmHistory)
+        ? parsed.rearmHistory.filter((h: any) => h && typeof h.timestamp === 'number').slice(-20)
+        : [];
+      const loadedRearmCount = typeof parsed.rearmCount === 'number' && Number.isFinite(parsed.rearmCount)
+        ? Math.max(0, Math.floor(parsed.rearmCount))
+        : loadedHistory.length;
       return {
         hwm: hasRearmed ? loadedHwm : Math.max(loadedHwm, cfg.startingDepositUsd),
         equity: typeof parsed.equity === 'number' && Number.isFinite(parsed.equity) ? parsed.equity : null,
@@ -153,7 +323,9 @@ export class RealRiskGuard {
         locked: Boolean(parsed.locked),
         lockedAt: typeof parsed.lockedAt === 'number' ? parsed.lockedAt : null,
         reason: typeof parsed.reason === 'string' ? parsed.reason : null,
-        lastRearmedAt: typeof parsed.lastRearmedAt === 'number' ? parsed.lastRearmedAt : null
+        lastRearmedAt: typeof parsed.lastRearmedAt === 'number' ? parsed.lastRearmedAt : null,
+        rearmCount: loadedRearmCount,
+        rearmHistory: loadedHistory
       };
     } catch {
       return fallback;
@@ -173,7 +345,10 @@ export class RealRiskGuard {
   }
 
   public getState(): RealRiskState {
-    return { ...this.state };
+    return {
+      ...this.state,
+      rearmHistory: Array.isArray(this.state.rearmHistory) ? [...this.state.rearmHistory] : []
+    };
   }
 
   public isLocked(): boolean {
@@ -185,6 +360,12 @@ export class RealRiskGuard {
   public getDrawdownPct(): number {
     if (this.state.equity === null || this.state.hwm <= 0) return 0;
     return Number(Math.max(0, ((this.state.hwm - this.state.equity) / this.state.hwm) * 100).toFixed(4));
+  }
+
+  public getCumulativeDrawdownFromDepositPct(): number {
+    const cfg = this.getConfig();
+    if (this.state.equity === null || cfg.startingDepositUsd <= 0) return 0;
+    return Number(Math.max(0, ((cfg.startingDepositUsd - this.state.equity) / cfg.startingDepositUsd) * 100).toFixed(4));
   }
 
   public updateEquity(equityUsd: number, nowTs: number = Date.now()): RealRiskUpdateResult {
@@ -316,9 +497,10 @@ export class RealRiskGuard {
     }
 
     if (cappedNotionalUsd < minNotionalUsd) {
+      const exceededByExchangeMin = minNotionalUsd > REAL_MIN_NOTIONAL_USD && maxNotionalUsd >= REAL_MIN_NOTIONAL_USD;
       return {
         approved: false,
-        reason: 'real_guard_below_min_notional',
+        reason: exceededByExchangeMin ? 'real_guard_exchange_min_exceeds_cap' : 'real_guard_below_min_notional',
         cappedMarginUsd,
         cappedNotionalUsd: Number(cappedNotionalUsd.toFixed(2)),
         maxNotionalUsd: Number(maxNotionalUsd.toFixed(2)),
@@ -352,11 +534,21 @@ export class RealRiskGuard {
       ? this.state.equity
       : cfg.startingDepositUsd;
 
+    const historyEntry: RearmHistoryEntry = {
+      timestamp: nowTs,
+      equity: this.state.equity,
+      previousHwm: this.state.hwm,
+      previousReason: this.state.reason
+    };
+    const nextHistory = [...(Array.isArray(this.state.rearmHistory) ? this.state.rearmHistory : []), historyEntry].slice(-20);
+
     this.state.locked = false;
     this.state.lockedAt = null;
     this.state.reason = null;
     this.state.hwm = baseEquity;
     this.state.lastRearmedAt = nowTs;
+    this.state.rearmCount = (typeof this.state.rearmCount === 'number' ? this.state.rearmCount : 0) + 1;
+    this.state.rearmHistory = nextHistory;
     this.persistState();
 
     return { ok: true, state: this.getState() };
@@ -377,10 +569,13 @@ export class RealRiskGuard {
       equityUpdatedAt: this.state.equityUpdatedAt,
       equityAgeSec,
       drawdownPct: this.getDrawdownPct(),
+      cumulativeDrawdownFromDepositPct: this.getCumulativeDrawdownFromDepositPct(),
       locked: this.state.locked,
       lockedAt: this.state.lockedAt,
       reason: this.state.reason,
       lastRearmedAt: this.state.lastRearmedAt,
+      rearmCount: this.state.rearmCount,
+      rearmHistory: [...(Array.isArray(this.state.rearmHistory) ? this.state.rearmHistory : [])],
       openRiskUsd: computeOpenRealRiskUsd(openRealTrades)
     };
   }

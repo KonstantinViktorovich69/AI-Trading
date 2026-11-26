@@ -25,12 +25,13 @@ export interface RealTradeRouterContext {
   getRealPositionsCache: () => { data: any[]; lastUpdated: number };
   setRealPositionsCache: (cache: { data: any[]; lastUpdated: number }) => void;
   isRealTradingAllowed?: () => boolean;
-  executeRealOpenOnExchange?: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number) => Promise<any>;
+  executeRealOpenOnExchange?: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   executeWithRetry?: <T>(fn: () => Promise<T>, opName?: string, retries?: number, delay?: number) => Promise<T>;
   formatFuturesSymbol?: (symbol: string, exchange?: string) => string;
   getGlobalTrueOhlcv?: () => Record<string, any>;
   getApiHealth?: () => Record<string, any>;
   canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number };
 }
 
 export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
@@ -117,8 +118,52 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
         error: `Достигнут лимит реальных позиций в направлении ${reqSide} (${sameDirRealCount}/${maxSameReal}). Не более 3 в одном направлении.`
       });
     }
+    let realMaxNotionalUsd: number | undefined;
+    if (globalSettings?.realRiskGuardEnabled !== false && ctx.sizeAndApproveRealTrade) {
+      const lev = Math.max(1, Number(leverage || 1));
+      const marginNum = Number(amount);
+      const reqEntryPrice = Number(req.body?.entryPrice || 0);
+      let refPrice = Number.isFinite(reqEntryPrice) && reqEntryPrice > 0 ? reqEntryPrice : 0;
+      if (refPrice <= 0) {
+        const wsMap = ctx.getWsTickers ? ctx.getWsTickers() : {};
+        const ccxtMap = ctx.getGlobalCcxtTickers ? ctx.getGlobalCcxtTickers() : {};
+        const tick = ctx.findTickerInMap?.(symbol, wsMap?.weex || wsMap?.Weex || ccxtMap?.weex || ccxtMap?.Weex || {});
+        if (tick && Number(tick.last || tick.close || 0) > 0) {
+          refPrice = Number(tick.last || tick.close);
+        }
+      }
+      const slNum = Number(stopLoss || 0);
+      const slDistFrac = (refPrice > 0 && slNum > 0) ? Math.abs(slNum - refPrice) / refPrice : 0.03;
+      const sizing = ctx.sizeAndApproveRealTrade({
+        marginUsd: marginNum,
+        leverage: lev,
+        slDistFrac,
+        openRealTrades
+      });
+      if (!sizing.approved || marginNum > sizing.cappedMarginUsd + 0.01) {
+        return res.status(403).json({
+          success: false,
+          reason: !sizing.approved ? sizing.reason : 'real_guard_manual_size_exceeds_limit',
+          error: !sizing.approved
+            ? `Real entry blocked by RealRiskGuard: ${sizing.reason || 'risk_limit'}`
+            : `Manual order margin $${marginNum.toFixed(2)} exceeds RealRiskGuard limit $${sizing.cappedMarginUsd.toFixed(2)} (max notional $${sizing.maxNotionalUsd.toFixed(2)})`,
+          maxMarginUsd: sizing.cappedMarginUsd,
+          maxNotionalUsd: sizing.maxNotionalUsd
+        });
+      }
+      realMaxNotionalUsd = sizing.maxNotionalUsd;
+    }
+
     if (ctx.executeRealOpenOnExchange) {
-      const result = await ctx.executeRealOpenOnExchange(symbol, side || 'SHORT', amount, leverage || 1, stopLoss, takeProfit);
+      const result = await ctx.executeRealOpenOnExchange(
+        symbol,
+        side || 'SHORT',
+        amount,
+        leverage || 1,
+        stopLoss,
+        takeProfit,
+        realMaxNotionalUsd !== undefined ? { maxNotionalUsd: realMaxNotionalUsd } : undefined
+      );
       if (!result.success) {
         return res.status(400).json(result);
       }

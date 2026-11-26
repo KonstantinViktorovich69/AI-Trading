@@ -24,6 +24,7 @@ import { evaluateEvidenceGate } from './evidenceGate.ts';
 import { resolveEvidenceTrades } from './tradeArchive.ts';
 import { formatPricePrecision } from '../utils/pricePrecision.ts';
 import { EXIT_LOGIC_VERSION } from './exitPolicy.ts';
+import { computeSymbolMinNotionalUsd } from './realRiskGuard.ts';
 
 export interface AutoPilotEngineDependencies {
   getGlobalSettings: () => any;
@@ -49,7 +50,7 @@ export interface AutoPilotEngineDependencies {
   isWeexApiSupported: (symbol: string) => boolean;
   getCcxtClient: (config: any) => any;
   fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => Promise<any>;
-  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, oteOptions?: { targetPrice: number; timeoutMs?: number }) => Promise<any>;
+  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, oteOptions?: { targetPrice: number; timeoutMs?: number }, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   saveTradeDB: (trade: any, immediate?: boolean) => Promise<void>;
   saveBalanceDB: () => Promise<void>;
@@ -66,7 +67,7 @@ export interface AutoPilotEngineDependencies {
   getTickerTimestamp?: () => number | undefined;
   getBtcOhlcvTimestamp?: () => number | undefined;
   canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
-  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number };
   getAiGatewayHealth?: () => any;
 }
 
@@ -1481,14 +1482,24 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                             const rawDesiredMargin = Math.min(realBalanceUSDT * maxFraction, Math.min(standardMargin, targetRealMargin)) * portfolioOverexposureMultiplier * challengeRiskMultiplier * finalStreakMultiplier * (currentSig.sctoSizeMultiplier || 1.0);
                             const realGuardActive = Boolean(deps.sizeAndApproveRealTrade && globalSettings.realRiskGuardEnabled !== false);
                             let totalMargin = 0;
+                            let realMaxNotionalUsd: number | undefined;
 
                             if (realGuardActive && deps.sizeAndApproveRealTrade) {
-                                const openRealTradesNow = virtualTrades.filter(t => t && t.status === 'OPEN' && t.isReal === true);
+                                let symbolMarketObj: any = undefined;
+                                try {
+                                    const formattedRealSym = normalizeSymbol(symbol);
+                                    if (client && client.markets) {
+                                        symbolMarketObj = client.markets[symbol] || client.markets[formattedRealSym] || Object.values(client.markets).find((m: any) => m && normalizeSymbol(m.symbol) === formattedRealSym);
+                                    }
+                                } catch {}
+                                const symbolMinNotionalUsd = computeSymbolMinNotionalUsd(symbolMarketObj, price, config.exchange);
+                                const openRealTradesNow = virtualTrades.filter(t => t && t.status === 'OPEN' && t.isReal);
                                 const sizingRes = deps.sizeAndApproveRealTrade({
                                     marginUsd: Math.max(5.0, rawDesiredMargin),
                                     leverage: Math.max(5, adaptiveLeverageReal),
                                     slDistFrac: slPctVal,
-                                    openRealTrades: openRealTradesNow
+                                    openRealTrades: openRealTradesNow,
+                                    minNotionalUsd: symbolMinNotionalUsd
                                 });
                                 if (!sizingRes.approved) {
                                     try { incFunnel('real_risk', sizingRes.reason || 'real_guard_rejected', symbol); } catch {}
@@ -1496,6 +1507,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                     return;
                                 }
                                 totalMargin = sizingRes.cappedMarginUsd;
+                                realMaxNotionalUsd = sizingRes.maxNotionalUsd;
                                 if (totalMargin > realBalanceUSDT * 0.9) {
                                     totalMargin = Number((realBalanceUSDT * 0.9).toFixed(2));
                                 }
@@ -1545,6 +1557,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
 
                                 const realExecutionPort: AutoEntryExecutionPort = {
                                     executeRealOpenOnExchange: async (sym, side, amt, lev) => {
+                                        const capOpts = realMaxNotionalUsd !== undefined ? { maxNotionalUsd: realMaxNotionalUsd } : undefined;
                                         if (globalSettings.isOteEntryEnabled === true) {
                                             const oteResult = calculateOteEntryZone({
                                                 isSellSignal,
@@ -1553,13 +1566,18 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                                 localHigh5m: cachedIndicatorsReal.localHigh5m ?? price
                                             });
                                             if (oteResult.isValid) {
-                                                return deps.executeRealOpenOnExchange(sym, side, amt, lev, {
+                                                const oteConfig = {
                                                     targetPrice: oteResult.targetPrice,
                                                     timeoutMs: undefined
-                                                });
+                                                };
+                                                return capOpts
+                                                    ? deps.executeRealOpenOnExchange(sym, side, amt, lev, oteConfig, undefined, capOpts)
+                                                    : deps.executeRealOpenOnExchange(sym, side, amt, lev, oteConfig);
                                             }
                                         }
-                                        return deps.executeRealOpenOnExchange(sym, side, amt, lev);
+                                        return capOpts
+                                            ? deps.executeRealOpenOnExchange(sym, side, amt, lev, undefined, undefined, capOpts)
+                                            : deps.executeRealOpenOnExchange(sym, side, amt, lev);
                                     },
                                     setRealTradeSlTpOnExchange: async (sym, side, sl, tp) => {
                                         return deps.setRealTradeSlTpOnExchange(sym, side, sl, tp);
@@ -1756,6 +1774,9 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                         }
                                     } else if (!realAutoEntryRes.executed && realAutoEntryRes.reason) {
                                         const failReason = realAutoEntryRes.reason;
+                                        if (failReason === 'real_guard_exchange_min_exceeds_cap') {
+                                            try { incFunnel('real_risk', 'real_guard_exchange_min_exceeds_cap', symbol); } catch {}
+                                        }
                                         const lowerReason = failReason.toLowerCase();
                                         if (lowerReason.includes('1058') || lowerReason.includes('permission') || lowerReason.includes('trading pair')) {
                                             autopilotFailedSymbols.add(symbol.toUpperCase().trim());

@@ -21,6 +21,7 @@ export interface RealTradeExecutionResult {
   data?: any;
   entryPrice?: number;
   error?: string;
+  reason?: string;
   warning?: string;
   closedContracts?: number;
   multiAccountExecutedCount?: number;
@@ -371,7 +372,8 @@ export async function executeSingleAccountOpen(
   stopLoss?: number,
   takeProfit?: number,
   deps?: RealTradeEngineDependencies,
-  oteOptions?: { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number }
+  oteOptions?: { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number },
+  options?: { maxNotionalUsd?: number }
 ): Promise<RealTradeExecutionResult> {
   const isRealAllowed = deps ? deps.isRealTradingAllowed() : true;
   try {
@@ -474,6 +476,20 @@ export async function executeSingleAccountOpen(
       return { accountName: config.name, success: false, error: 'Некорректный объем позиции (NaN или <= 0)' };
     }
 
+    const isWeexExchange = String(config.exchange || '').toLowerCase() === 'weex';
+    const effectiveContractSize = (!isWeexExchange && market?.contractSize && Number(market.contractSize) > 0)
+      ? Number(market.contractSize)
+      : 1;
+    const actualNotionalUsd = contracts * price * effectiveContractSize;
+    if (options?.maxNotionalUsd !== undefined && options.maxNotionalUsd > 0 && actualNotionalUsd > options.maxNotionalUsd * 1.0001) {
+      return {
+        accountName: config.name,
+        success: false,
+        reason: 'real_guard_exchange_min_exceeds_cap',
+        error: `real_guard_exchange_min_exceeds_cap: Exchange minimum notional $${actualNotionalUsd.toFixed(2)} exceeds RealRiskGuard cap $${options.maxNotionalUsd.toFixed(2)}`
+      };
+    }
+
     if (oteOptions) {
       const outcome = await executeLimitOrderWithTimeout({
         client,
@@ -533,7 +549,8 @@ export async function executeRealOpenOnExchange(
   stopLoss?: number | { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number },
   takeProfit?: number,
   deps?: RealTradeEngineDependencies,
-  oteOptions?: { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number }
+  oteOptions?: { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number },
+  options?: { maxNotionalUsd?: number }
 ): Promise<RealTradeExecutionResult> {
   try {
     let effectiveStopLoss: number | undefined;
@@ -557,7 +574,7 @@ export async function executeRealOpenOnExchange(
     }
 
     const results = await Promise.allSettled(
-      activeAccounts.map(acc => executeSingleAccountOpen(acc, symbol, side, amount, leverage, effectiveStopLoss, takeProfit, deps, effectiveOteOptions))
+      activeAccounts.map(acc => executeSingleAccountOpen(acc, symbol, side, amount, leverage, effectiveStopLoss, takeProfit, deps, effectiveOteOptions, options))
     );
 
     const successfulRuns = results
@@ -576,7 +593,7 @@ export async function executeRealOpenOnExchange(
     } else {
       const firstError = results.find(r => r.status === 'fulfilled' && !r.value.success) as any;
       const errorMsg = firstError ? firstError.value.error : 'Не удалось исполнить ордер ни на одном аккаунте';
-      return { success: false, error: errorMsg };
+      return { success: false, error: errorMsg, reason: firstError?.value?.reason };
     }
   } catch (err: any) {
     const errorMsg = deps?.enrichExchangeError ? deps.enrichExchangeError(err) : (err.message || String(err));

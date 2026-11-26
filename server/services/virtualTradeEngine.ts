@@ -15,6 +15,7 @@ import { scheduleLearningCellsRecompute } from './learningCellService.ts';
 import { scheduleModelV2RetrainIfNeeded } from './quantModelV2.ts';
 import { resolveActiveExchange } from './activeExchange.ts';
 import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
+import { computeRealEquityUsd, computeTradeRiskUsd } from './realRiskGuard.ts';
 
 const lastAlivePersistMap = new Map<string, number>();
 
@@ -39,8 +40,17 @@ export interface VirtualTradeEngineDependencies {
   isCircuitBreakerActive: () => boolean;
   triggerCircuitBreaker: (reason: string) => Promise<void>;
   onRealBalanceSample?: (equityUsd: number, nowTs?: number) => { tripped: boolean; drawdownPct: number; reason?: string } | void;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number; perTradeRiskBudgetUsd?: number; remainingAggregateBudgetUsd?: number };
+  getRealPositionsCache?: () => { data: any[]; lastUpdated: number };
   getCcxtClient: (config: any) => any;
   fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => Promise<any>;
+  getLastRealBalanceFetchInfo?: () => {
+    fetchedAt: number;
+    isFresh: boolean;
+    usedFallbackCache: boolean;
+    fallbackReason?: string;
+  };
   saveTradeDB: (trade: any, immediate?: boolean) => Promise<void>;
   saveBalanceDB: () => void;
   saveKnowledgeDB: (rule: any) => void;
@@ -48,7 +58,7 @@ export interface VirtualTradeEngineDependencies {
   emitSignalsUpdated: () => void;
   executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => Promise<any>;
   executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => Promise<any>;
-  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number) => Promise<any>;
+  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   runAiGeneration: (params: any) => Promise<{ text?: string }>;
   fetchGapCandles?: (exchange: any, symbol: string, fromTs: number, toTs: number) => Promise<GapCandleResult>;
@@ -60,6 +70,11 @@ export interface VirtualTradeEngineDependencies {
 
 let lastWeekCheckTime = 0;
 let lastRealDrawdownCheckTime = 0;
+
+export function resetVirtualTradeEngineTimersForTest(): void {
+  lastWeekCheckTime = 0;
+  lastRealDrawdownCheckTime = 0;
+}
 
 export function buildExitPolicyConfig(globalSettings: any, trade: any): ExitPolicySettings {
   const s = globalSettings || {};
@@ -176,23 +191,41 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
       const client = deps.getCcxtClient(config);
       if (client) {
         const defaultType = config.exchange === 'weex' ? 'swap' : 'future';
-        const balance = await deps.fetchCachedRealBalance(client, defaultType, false, 'fetchBalance for daily drawdown check').catch(() => null);
+        // R1: Guard poll MUST request force=true (throttled internally to 60s here / 10s in TM)
+        const balance = await deps.fetchCachedRealBalance(client, defaultType, true, 'fetchBalance for daily drawdown check').catch(() => null);
         if (balance) {
-          const usdt = balance.USDT?.total || 0;
-          if (deps.onRealBalanceSample && usdt > 0) {
-            const guardRes = deps.onRealBalanceSample(usdt, sampleNow);
+          const fetchInfo = deps.getLastRealBalanceFetchInfo?.();
+          const isStaleFallbackCache = Boolean(
+            fetchInfo && !fetchInfo.isFresh && fetchInfo.fallbackReason !== 'force_throttle'
+          );
+          const posCache = deps.getRealPositionsCache?.();
+          const freshPositions = (posCache && (sampleNow - posCache.lastUpdated <= 90_000)) ? posCache.data : [];
+          const equityDetails = computeRealEquityUsd({
+            balance,
+            openRealTrades: openTradesCache.filter(t => t.isReal),
+            realPositions: freshPositions,
+            wsTickers: deps.getWsTickers(),
+            globalCcxtTickers: deps.getGlobalCcxtTickers(),
+            includeUnrealizedPnl: (globalSettings as any).realIncludeUnrealizedPnlInEquity !== false
+          });
+          const equityUsd = equityDetails.equityUsd;
+          const genuineSampleTs = (fetchInfo && fetchInfo.fetchedAt > 0) ? fetchInfo.fetchedAt : sampleNow;
+
+          // R1: Never refresh RealRiskGuard equity timestamp on error/429/TTL cache hits
+          if (!isStaleFallbackCache && deps.onRealBalanceSample && equityUsd > 0) {
+            const guardRes = deps.onRealBalanceSample(equityUsd, genuineSampleTs);
             if (guardRes && guardRes.tripped && !deps.isCircuitBreakerActive()) {
-              await deps.triggerCircuitBreaker(guardRes.reason || `RealRiskGuard Drawdown Limit breached! Equity: ${usdt.toFixed(2)} USDT`);
+              await deps.triggerCircuitBreaker(guardRes.reason || `RealRiskGuard Drawdown Limit breached! Equity: ${equityUsd.toFixed(2)} USDT`);
             }
           }
-          if (!deps.isCircuitBreakerActive()) {
+          if (!isStaleFallbackCache && !deps.isCircuitBreakerActive()) {
             let startOfDayRealBalance = deps.getStartOfDayRealBalance();
             if (startOfDayRealBalance <= 0) {
-              deps.setStartOfDayRealBalance(usdt);
-            } else if (usdt > 0) {
-              const realDeltaPercent = ((usdt - startOfDayRealBalance) / startOfDayRealBalance) * 100;
+              deps.setStartOfDayRealBalance(equityUsd);
+            } else if (equityUsd > 0) {
+              const realDeltaPercent = ((equityUsd - startOfDayRealBalance) / startOfDayRealBalance) * 100;
               if (realDeltaPercent <= -3.0) {
-                await deps.triggerCircuitBreaker(`Real Account Drawdown Limit (-3.0%) breached! Available: ${usdt.toFixed(2)} USDT (Day start: ${startOfDayRealBalance.toFixed(2)} USDT)`);
+                await deps.triggerCircuitBreaker(`Real Account Drawdown Limit (-3.0%) breached! Equity: ${equityUsd.toFixed(2)} USDT (Day start: ${startOfDayRealBalance.toFixed(2)} USDT)`);
               }
             }
           }
@@ -828,19 +861,75 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
                     console.log(`[WATCHDOG VIRTUAL DCA SKIPPED] Insufficient balance (${deps.getVirtualBalance().toFixed(2)} < ${orderAmount.toFixed(2)}) for ${trade.symbol}`);
                     executedSuccessfully = false;
                   } else if (trade.isReal) {
-                    try {
-                      console.log(`[WATCHDOG REAL DCA] Triggering grid average on exchange for ${trade.symbol}...`);
-                      const res = await deps.executeRealOpenOnExchange(trade.symbol, trade.side, orderAmount, trade.leverage);
-                      if (res && res.success && res.entryPrice) {
-                        dcaPrice = res.entryPrice;
-                        console.log(`[WATCHDOG REAL DCA RESULT] Average executed at $${dcaPrice}`);
+                    const realGuardEnabled = (globalSettings as any)?.realRiskGuardEnabled !== false;
+                    let maxNotionalForGrid: number | undefined;
+                    if (realGuardEnabled) {
+                      if (!deps.canOpenRealEntry || !deps.sizeAndApproveRealTrade) {
+                        console.log(`[WATCHDOG REAL DCA BLOCKED] RealRiskGuard not wired for ${trade.symbol}`);
+                        try { incFunnel('real_risk', 'real_guard_dca_unwired', trade.symbol); } catch {}
+                        executedSuccessfully = false;
                       } else {
-                        console.log(`[WATCHDOG REAL DCA FAILED] Exchange failed to execute grid order:`, res?.error);
+                        const gate = deps.canOpenRealEntry();
+                        if (!gate.allowed) {
+                          console.log(`[WATCHDOG REAL DCA BLOCKED] Guard locked/stale (${gate.reason}) for ${trade.symbol}`);
+                          try { incFunnel('real_risk', gate.reason || 'real_guard_locked', trade.symbol); } catch {}
+                          executedSuccessfully = false;
+                        } else {
+                          const entryP = Number(trade.entryPrice || currentPrice || 0);
+                          const slP = Number(trade.stopLoss || 0);
+                          const slFrac = (entryP > 0 && slP > 0) ? Math.abs(slP - entryP) / entryP : 0.03;
+                          const openRealNow = openTradesCache.filter(t => t && t.status === 'OPEN' && t.isReal);
+                          const sizing = deps.sizeAndApproveRealTrade({
+                            marginUsd: orderAmount,
+                            leverage: Math.max(1, Number(trade.leverage || 1)),
+                            slDistFrac: slFrac,
+                            openRealTrades: openRealNow
+                          });
+                          const existingRisk = computeTradeRiskUsd(trade);
+                          const perTradeCap = sizing.perTradeRiskBudgetUsd ?? Infinity;
+                          const riskPerDollar = Math.max(0.002, slFrac + 0.002);
+                          const remainingSingleTradeRisk = Math.max(0, perTradeCap - existingRisk);
+                          const maxNotionalBySingleTrade = remainingSingleTradeRisk / riskPerDollar;
+                          const effectiveMaxNotional = Math.min(sizing.cappedNotionalUsd, maxNotionalBySingleTrade);
+                          const effectiveMargin = Number((effectiveMaxNotional / Math.max(1, Number(trade.leverage || 1))).toFixed(2));
+                          if (!sizing.approved || effectiveMaxNotional < 5.0 || effectiveMargin < 1.0) {
+                            console.log(`[WATCHDOG REAL DCA BLOCKED] Risk cap exceeded for ${trade.symbol}: ${sizing.reason || 'per_trade_risk_cap'}`);
+                            try { incFunnel('real_risk', sizing.reason || 'real_guard_dca_risk_cap', trade.symbol); } catch {}
+                            executedSuccessfully = false;
+                          } else {
+                            orderAmount = Math.min(orderAmount, effectiveMargin);
+                            maxNotionalForGrid = effectiveMaxNotional;
+                          }
+                        }
+                      }
+                    }
+
+                    if (executedSuccessfully) {
+                      try {
+                        console.log(`[WATCHDOG REAL DCA] Triggering grid average on exchange for ${trade.symbol}...`);
+                        const res = await deps.executeRealOpenOnExchange(
+                          trade.symbol,
+                          trade.side,
+                          orderAmount,
+                          trade.leverage,
+                          undefined,
+                          undefined,
+                          maxNotionalForGrid !== undefined ? { maxNotionalUsd: maxNotionalForGrid } : undefined
+                        );
+                        if (res && res.success && res.entryPrice) {
+                          dcaPrice = res.entryPrice;
+                          console.log(`[WATCHDOG REAL DCA RESULT] Average executed at $${dcaPrice}`);
+                        } else {
+                          console.log(`[WATCHDOG REAL DCA FAILED] Exchange failed to execute grid order:`, res?.error);
+                          if (res?.reason === 'real_guard_exchange_min_exceeds_cap') {
+                            try { incFunnel('real_risk', 'real_guard_exchange_min_exceeds_cap', trade.symbol); } catch {}
+                          }
+                          executedSuccessfully = false;
+                        }
+                      } catch (e: any) {
+                        console.log(`[WATCHDOG REAL DCA ERROR] Failed to execute DCA for ${trade.symbol}:`, e.message || e);
                         executedSuccessfully = false;
                       }
-                    } catch (e: any) {
-                      console.log(`[WATCHDOG REAL DCA ERROR] Failed to execute DCA for ${trade.symbol}:`, e.message || e);
-                      executedSuccessfully = false;
                     }
                   }
 

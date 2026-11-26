@@ -5,6 +5,8 @@ import { DEFAULT_AI_MODEL } from '../config/aiModels.ts';
 import { formatPricePrecision } from '../utils/pricePrecision.ts';
 import { getUnifiedTradeClosePnl } from '../quant.ts';
 import { getCostModel } from './costModel.ts';
+import { computeTradeRiskUsd } from './realRiskGuard.ts';
+import { incFunnel } from './funnelCounters.ts';
 
 export interface ExpertAdvisorDependencies {
   getVirtualTrades: () => any[];
@@ -21,11 +23,58 @@ export interface ExpertAdvisorDependencies {
   sendTelegramMessage: (text: string) => void;
   executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => Promise<any>;
   executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => Promise<any>;
-  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number) => Promise<any>;
+  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   runAiGeneration: (params: any) => Promise<{ text?: string }>;
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number; perTradeRiskBudgetUsd?: number };
+}
+
+function evaluateRealDcaRiskGuard(
+  trade: any,
+  currentPrice: number,
+  desiredDcaAmount: number,
+  deps: ExpertAdvisorDependencies
+): { allowed: boolean; approvedAmount: number; maxNotionalUsd?: number; reason?: string } {
+  const globalSettings = deps.getGlobalSettings?.() || {};
+  if (globalSettings?.realRiskGuardEnabled === false) {
+    return { allowed: true, approvedAmount: desiredDcaAmount };
+  }
+  if (!deps.canOpenRealEntry || !deps.sizeAndApproveRealTrade) {
+    return { allowed: false, approvedAmount: 0, reason: 'real_guard_dca_unwired' };
+  }
+  const gate = deps.canOpenRealEntry();
+  if (!gate.allowed) {
+    return { allowed: false, approvedAmount: 0, reason: gate.reason || 'real_guard_locked' };
+  }
+  const entryP = Number(trade.entryPrice || currentPrice || 0);
+  const slP = Number(trade.stopLoss || 0);
+  const slFrac = (entryP > 0 && slP > 0) ? Math.abs(slP - entryP) / entryP : 0.03;
+  const openRealTrades = (deps.getVirtualTrades?.() || []).filter((t: any) => t && t.status === 'OPEN' && t.isReal);
+  const lev = Math.max(1, Number(trade.leverage || 1));
+  const sizing = deps.sizeAndApproveRealTrade({
+    marginUsd: desiredDcaAmount,
+    leverage: lev,
+    slDistFrac: slFrac,
+    openRealTrades
+  });
+  const existingRisk = computeTradeRiskUsd(trade);
+  const perTradeCap = sizing.perTradeRiskBudgetUsd ?? Infinity;
+  const riskPerDollar = Math.max(0.002, slFrac + 0.002);
+  const remainingSingleTradeRisk = Math.max(0, perTradeCap - existingRisk);
+  const maxNotionalBySingleTrade = remainingSingleTradeRisk / riskPerDollar;
+  const effectiveMaxNotional = Math.min(sizing.cappedNotionalUsd, maxNotionalBySingleTrade);
+  const effectiveMargin = Number((effectiveMaxNotional / lev).toFixed(2));
+  if (!sizing.approved || effectiveMaxNotional < 5.0 || effectiveMargin < 1.0) {
+    return { allowed: false, approvedAmount: 0, reason: sizing.reason || 'real_guard_dca_risk_cap' };
+  }
+  return {
+    allowed: true,
+    approvedAmount: Math.min(desiredDcaAmount, effectiveMargin),
+    maxNotionalUsd: effectiveMaxNotional
+  };
 }
 
 /**
@@ -97,17 +146,33 @@ export async function executeRuleBasedTradeFallback(
       const isVirtualDca = !(trade as any).isAutoLearning && !trade.isReal;
 
       if (trade.isReal) {
-        try {
-          const resDca = await deps.executeRealOpenOnExchange(symbol, trade.side, dcaAmount, trade.leverage);
-          if (resDca && resDca.success && resDca.entryPrice) {
-            dcaPrice = resDca.entryPrice;
-          } else {
-            console.warn(`[RULE-FALLBACK DCA SKIPPED] Real DCA failed for ${symbol}:`, resDca?.error);
+        const dcaGuard = evaluateRealDcaRiskGuard(trade, currentPrice, dcaAmount, deps);
+        if (!dcaGuard.allowed) {
+          console.warn(`[RULE-FALLBACK REAL DCA BLOCKED] ${symbol}: ${dcaGuard.reason}`);
+          try { incFunnel('real_risk', dcaGuard.reason || 'real_guard_dca_blocked', symbol); } catch {}
+          triggerDca = false;
+        } else {
+          dcaAmount = dcaGuard.approvedAmount;
+          try {
+            const resDca = await deps.executeRealOpenOnExchange(
+              symbol,
+              trade.side,
+              dcaAmount,
+              trade.leverage,
+              undefined,
+              undefined,
+              dcaGuard.maxNotionalUsd !== undefined ? { maxNotionalUsd: dcaGuard.maxNotionalUsd } : undefined
+            );
+            if (resDca && resDca.success && resDca.entryPrice) {
+              dcaPrice = resDca.entryPrice;
+            } else {
+              console.warn(`[RULE-FALLBACK DCA SKIPPED] Real DCA failed for ${symbol}:`, resDca?.error);
+              triggerDca = false;
+            }
+          } catch (e: any) {
+            console.warn(`[RULE-FALLBACK DCA ERROR] ${symbol}:`, e.message || e);
             triggerDca = false;
           }
-        } catch (e: any) {
-          console.warn(`[RULE-FALLBACK DCA ERROR] ${symbol}:`, e.message || e);
-          triggerDca = false;
         }
       }
 
@@ -712,22 +777,39 @@ ${memoryString}
             const isVirtualDca = !(trade as any).isAutoLearning && !trade.isReal;
 
             if (dcaCount < 3 && cooldownElapsed && !isPriceInSlZone && dcaAmount >= 1.0 && (!isVirtualDca || liveBal >= dcaAmount)) {
+              let effectiveDcaAmount = dcaAmount;
               let dcaPrice = currentPrice;
               let executedReal = true;
               if (trade.isReal) {
-                try {
-                  const res = await deps.executeRealOpenOnExchange(trade.symbol, trade.side, dcaAmount, trade.leverage);
-                  if (res && res.success && res.entryPrice) dcaPrice = res.entryPrice;
-                  else executedReal = false;
-                } catch { executedReal = false; }
+                const dcaGuard = evaluateRealDcaRiskGuard(trade, currentPrice, effectiveDcaAmount, deps);
+                if (!dcaGuard.allowed) {
+                  console.warn(`[AI EXPERT REAL DCA BLOCKED] ${trade.symbol}: ${dcaGuard.reason}`);
+                  try { incFunnel('real_risk', dcaGuard.reason || 'real_guard_dca_blocked', trade.symbol); } catch {}
+                  executedReal = false;
+                } else {
+                  effectiveDcaAmount = dcaGuard.approvedAmount;
+                  try {
+                    const res = await deps.executeRealOpenOnExchange(
+                      trade.symbol,
+                      trade.side,
+                      effectiveDcaAmount,
+                      trade.leverage,
+                      undefined,
+                      undefined,
+                      dcaGuard.maxNotionalUsd !== undefined ? { maxNotionalUsd: dcaGuard.maxNotionalUsd } : undefined
+                    );
+                    if (res && res.success && res.entryPrice) dcaPrice = res.entryPrice;
+                    else executedReal = false;
+                  } catch { executedReal = false; }
+                }
               }
               if (!trade.isReal || executedReal) {
                 const oldEntry = trade.entryPrice;
                 const oldAmount = Number(trade.amount || 0);
-                const totalMargin = Number((oldAmount + dcaAmount).toFixed(2));
-                const totalCoins = (oldAmount / oldEntry) + (dcaAmount / dcaPrice);
+                const totalMargin = Number((oldAmount + effectiveDcaAmount).toFixed(2));
+                const totalCoins = (oldAmount / oldEntry) + (effectiveDcaAmount / dcaPrice);
                 const newEntry = totalCoins > 0 ? (totalMargin / totalCoins) : oldEntry;
-                const nextMargin = Number(((trade.margin ?? oldAmount) + dcaAmount).toFixed(2));
+                const nextMargin = Number(((trade.margin ?? oldAmount) + effectiveDcaAmount).toFixed(2));
 
                 trade.entryPrice = formatPricePrecision(newEntry);
                 trade.amount = totalMargin;
@@ -757,14 +839,14 @@ ${memoryString}
                 }
 
                 if (!trade.history) trade.history = [];
-                const dcaHistoryEntry = { time: now, type: 'AVERAGE', price: dcaPrice, amount: dcaAmount, margin: dcaAmount, notes: result.advice };
+                const dcaHistoryEntry = { time: now, type: 'AVERAGE', price: dcaPrice, amount: effectiveDcaAmount, margin: effectiveDcaAmount, notes: result.advice };
                 trade.history.push(dcaHistoryEntry);
 
                 if (isVirtualDca) {
                   if (deps.commitPaperDcaTx) {
                     const tx = await deps.commitPaperDcaTx({
                       tradeId: trade.id,
-                      dcaAmount,
+                      dcaAmount: effectiveDcaAmount,
                       correlationId: trade.correlationId,
                       historyEntry: dcaHistoryEntry,
                       updatedTradeFields: {
@@ -784,11 +866,11 @@ ${memoryString}
                     if (tx && tx.success) {
                       deps.setVirtualBalance?.(tx.newBalance);
                     } else {
-                      deps.setVirtualBalance?.(Number((liveBal - dcaAmount).toFixed(2)));
+                      deps.setVirtualBalance?.(Number((liveBal - effectiveDcaAmount).toFixed(2)));
                       await deps.saveBalanceDB?.();
                     }
                   } else {
-                    deps.setVirtualBalance?.(Number((liveBal - dcaAmount).toFixed(2)));
+                    deps.setVirtualBalance?.(Number((liveBal - effectiveDcaAmount).toFixed(2)));
                     await deps.saveBalanceDB?.();
                   }
                 }
@@ -797,7 +879,7 @@ ${memoryString}
                   deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit).catch(() => {});
                 }
 
-                deps.sendTelegramMessage(`🧑‍💼 <b>ИИ-Ведущий Трейдер: Усреднение DCA (${trade.symbol})</b>\n\nДобавлено: $${dcaAmount} USDT\nНовая точка входа: $${trade.entryPrice}\n\n💬 ${result.advice}`);
+                deps.sendTelegramMessage(`🧑‍💼 <b>ИИ-Ведущий Трейдер: Усреднение DCA (${trade.symbol})</b>\n\nДобавлено: $${effectiveDcaAmount} USDT\nНовая точка входа: $${trade.entryPrice}\n\n💬 ${result.advice}`);
               }
             }
           } else if (result.action === 'CLOSE') {

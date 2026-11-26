@@ -35,7 +35,7 @@ export interface PaperTradeRouterContext {
   validatePaperTradeInput: (input: any) => { valid: boolean; error?: string; value?: any };
   acquireExecutionLock: (sym: string) => boolean;
   releaseExecutionLock: (sym: string) => void;
-  executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number) => Promise<any>;
+  executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   getUnifiedTradeClosePnl: (side: string, entryPrice: number, closePrice: number, amount: number, leverage: number, costModel?: any) => { pnlUsd: number; feeUsd?: number; slippageUsd?: number; grossPnlUsd?: number; costModelVersion?: number };
   getExchangeLink: (exchange: string, symbol: string) => string;
   getTradingAdvice: (side: string, mode: string) => string;
@@ -51,6 +51,7 @@ export interface PaperTradeRouterContext {
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
   canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number };
 }
 
 export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
@@ -365,14 +366,20 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
       let finalGridOrders = gridOrders;
 
       if (isReal) {
-        finalAmount = Math.max(20, amount || 0);
-        finalLeverage = Math.max(5, leverage || 0);
-        if (gridOrders && gridOrders.length > 0 && amount > 0) {
-          const scaleRatio = finalAmount / amount;
-          finalGridOrders = gridOrders.map((g: any) => ({
-            ...g,
-            amount: Number((g.amount * scaleRatio).toFixed(1))
-          }));
+        const guardEnabled = ctx.getGlobalSettings()?.realRiskGuardEnabled !== false;
+        if (!guardEnabled) {
+          finalAmount = Math.max(20, amount || 0);
+          finalLeverage = Math.max(5, leverage || 0);
+          if (gridOrders && gridOrders.length > 0 && amount > 0) {
+            const scaleRatio = finalAmount / amount;
+            finalGridOrders = gridOrders.map((g: any) => ({
+              ...g,
+              amount: Number((g.amount * scaleRatio).toFixed(1))
+            }));
+          }
+        } else {
+          finalAmount = amount || 0;
+          finalLeverage = Math.max(1, leverage || 1);
         }
       }
 
@@ -467,10 +474,44 @@ export function createPaperTradeRouter(ctx: PaperTradeRouterContext): Router {
           console.warn(`[EVIDENCE GATE OVERRIDE] Proceeding with real open for ${symbol}: ${evidenceGate.reason}`);
         }
 
+        let realMaxNotionalUsd: number | undefined;
+        if (globalSettings?.realRiskGuardEnabled !== false && ctx.sizeAndApproveRealTrade) {
+          const openRealNow = virtualTrades.filter(t => t && t.status === 'OPEN' && t.isReal);
+          const slDistFrac = (entryPrice > 0 && Number(stopLoss) > 0)
+            ? Math.abs(Number(stopLoss) - entryPrice) / entryPrice
+            : 0.03;
+          const sizing = ctx.sizeAndApproveRealTrade({
+            marginUsd: finalAmount,
+            leverage: finalLeverage,
+            slDistFrac,
+            openRealTrades: openRealNow
+          });
+          if (!sizing.approved || finalAmount > sizing.cappedMarginUsd + 0.01) {
+            return res.status(403).json({
+              success: false,
+              reason: !sizing.approved ? sizing.reason : 'real_guard_manual_size_exceeds_limit',
+              error: !sizing.approved
+                ? `Real entry blocked by RealRiskGuard: ${sizing.reason || 'risk_limit'}`
+                : `Manual real order margin $${finalAmount.toFixed(2)} exceeds RealRiskGuard limit $${sizing.cappedMarginUsd.toFixed(2)} (max notional $${sizing.maxNotionalUsd.toFixed(2)})`,
+              maxMarginUsd: sizing.cappedMarginUsd,
+              maxNotionalUsd: sizing.maxNotionalUsd
+            });
+          }
+          realMaxNotionalUsd = sizing.maxNotionalUsd;
+        }
+
         const config = ctx.getGlobalSettings().exchangeApiConfig;
         if (config && config.isEnabled) {
            console.log(`[REAL MANUAL OPEN] Triggering live position open for ${symbol} on exchange ${exchange}...`);
-           const resOpen = await ctx.executeRealOpenOnExchange(symbol, side || 'SHORT', finalAmount, finalLeverage, stopLoss, takeProfit);
+           const resOpen = await ctx.executeRealOpenOnExchange(
+             symbol,
+             side || 'SHORT',
+             finalAmount,
+             finalLeverage,
+             stopLoss,
+             takeProfit,
+             realMaxNotionalUsd !== undefined ? { maxNotionalUsd: realMaxNotionalUsd } : undefined
+           );
            if (resOpen && resOpen.success) {
               if (resOpen.entryPrice) {
                  finalEntryPrice = resOpen.entryPrice;

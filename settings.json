@@ -1,5 +1,5 @@
 {
-  "virtualBalance": 75.61,
+  "virtualBalance": 72.61,
   "startOfDayBalance": 75.68,
   "telegramBots": [],
   "discordWebhooks": [],
@@ -99,8 +99,8 @@
     "totalLearnedTrades": 0,
     "lastRetrained": 0
   },
-  "stateRevision": 38,
-  "updatedAt": 1795683361196,
+  "stateRevision": 39,
+  "updatedAt": 1795700247658,
   "regimeUsesRealBtcCandles": true,
   "blockEntriesOnEstimatedFeatures": true,
   "modelSideAwareFeatures": true,

@@ -66,10 +66,14 @@ export interface AiRoutesContext {
 export function createAiRoutes(ctx: AiRoutesContext): Router {
   const router = express.Router();
 
-  // High-performance isolated CCXT clients for chart requests
-  const chartCcxtClients: Record<string, Exchange> = {
-    weex: new ccxt.weex({ enableRateLimit: false, timeout: 5000, headers: MarketDataHubService.WEEX_HEADERS })
-  };
+  const isTestOrOffline = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test' || process.env.TEST_MODE === '1' || process.env.OFFLINE_MODE === '1';
+
+  // High-performance isolated CCXT clients for chart requests (disabled in test/offline mode)
+  const chartCcxtClients: Record<string, Exchange> = isTestOrOffline
+    ? {}
+    : {
+        weex: new ccxt.weex({ enableRateLimit: false, timeout: 5000, headers: MarketDataHubService.WEEX_HEADERS })
+      };
 
   // GET /api/settings/default-instructions
   router.get('/settings/default-instructions', (req: Request, res: Response) => {
@@ -1024,7 +1028,10 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
       let lastError: any = null;
       let sawOnlyInvalidSymbolError = false;
       for (const exName of candidateExchanges) {
-        const curEx = chartCcxtClients[exName] || (ctx.getCcxtExchanges() && ctx.getCcxtExchanges()[exName]);
+        const ctxExchanges = ctx.getCcxtExchanges ? ctx.getCcxtExchanges() : undefined;
+        const curEx = isTestOrOffline
+          ? (ctxExchanges && ctxExchanges[exName])
+          : (chartCcxtClients[exName] || (ctxExchanges && ctxExchanges[exName]));
         if (!curEx) continue;
 
         // Resolve symbol specifically for this exchange

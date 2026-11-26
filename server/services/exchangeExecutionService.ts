@@ -64,10 +64,11 @@ export class ExchangeExecutionService {
     side: string,
     amount: number,
     leverage: number,
-    stopLoss?: number,
-    takeProfit?: number
+    stopLoss?: number | { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number },
+    takeProfit?: number,
+    options?: { maxNotionalUsd?: number }
   ): Promise<RealTradeExecutionResult> {
-    return engineExecuteRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit, this.getRealTradeEngineDeps());
+    return engineExecuteRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit, this.getRealTradeEngineDeps(), undefined, options);
   }
 
   public async setRealTradeSlTpOnExchange(

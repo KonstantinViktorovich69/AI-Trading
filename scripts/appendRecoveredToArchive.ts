@@ -149,6 +149,14 @@ export function appendRecoveredToArchive(opts: AppendRecoveredOptions = {}): App
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const write = args.includes('--write');
-  const res = appendRecoveredToArchive({ write });
+  let recoveredPath: string | undefined;
+  const recIdx = args.indexOf('--recovered');
+  if (recIdx !== -1 && args[recIdx + 1]) {
+    recoveredPath = args[recIdx + 1];
+  } else {
+    const eqArg = args.find(a => a.startsWith('--recovered='));
+    if (eqArg) recoveredPath = eqArg.slice('--recovered='.length);
+  }
+  const res = appendRecoveredToArchive({ write, recoveredPath });
   console.log(JSON.stringify(res, null, 2));
 }

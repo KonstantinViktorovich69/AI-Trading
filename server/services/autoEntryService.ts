@@ -4,6 +4,7 @@ import { type TradeAuditFields } from './tradeSchema.ts';
 import { type TradeIntent, type TradeSide, type TradeAction, type MarketType, type TradingMarketMode, type AllowedTradingDirections } from '../types/tradeIntent.ts';
 import { type FuturesExecutionPort, type SpotExecutionPort, type ApprovedExecutionIntent } from '../types/executionPorts.ts';
 import { EXIT_LOGIC_VERSION } from './exitPolicy.ts';
+import { incFunnel } from './funnelCounters.ts';
 
 export interface AutoEntryExecutionPort {
   futuresPort?: FuturesExecutionPort;
@@ -13,7 +14,7 @@ export interface AutoEntryExecutionPort {
     side: 'LONG' | 'SHORT',
     amount: number,
     leverage: number
-  ) => Promise<{ success: boolean; entryPrice?: number; orderId?: string; error?: string }>;
+  ) => Promise<{ success: boolean; entryPrice?: number; orderId?: string; error?: string; reason?: string }>;
   executeRealSpotOpenOnExchange?: (
     symbol: string,
     side: 'LONG',
@@ -484,13 +485,53 @@ export async function runCanonicalAutoEntry(
         }
 
         if (port.setRealTradeSlTpOnExchange && (params.stopLoss || params.takeProfit) && resolvedMarketType === 'FUTURES') {
+          let slTpFailed = false;
+          let slTpErrMsg = '';
           try {
             const slTpOk = await port.setRealTradeSlTpOnExchange(symbol, canonicalSide, params.stopLoss, params.takeProfit);
-            pendingTrade.slTpStatus = slTpOk ? 'SET' : 'FAILED_RETRY_NEEDED';
+            if (slTpOk) {
+              pendingTrade.slTpStatus = 'SET';
+              pendingTrade.isExchangeSlTpSynced = true;
+              pendingTrade.needsSlTpSync = false;
+            } else {
+              slTpFailed = true;
+              slTpErrMsg = 'setRealTradeSlTpOnExchange returned false';
+              pendingTrade.slTpStatus = 'FAILED_RETRY_NEEDED';
+              pendingTrade.slTpError = slTpErrMsg;
+              pendingTrade.isExchangeSlTpSynced = false;
+              pendingTrade.needsSlTpSync = true;
+            }
           } catch (err: any) {
-            console.log(`[REAL AUTOPILOT SL/TP ERR] Failed to set exchange SL/TP for ${symbol}:`, err?.message || err);
+            slTpFailed = true;
+            slTpErrMsg = err?.message || String(err);
+            console.log(`[REAL AUTOPILOT SL/TP ERR] Failed to set exchange SL/TP for ${symbol}:`, slTpErrMsg);
             pendingTrade.slTpStatus = 'FAILED_RETRY_NEEDED';
-            pendingTrade.slTpError = err?.message || String(err);
+            pendingTrade.slTpError = slTpErrMsg;
+            pendingTrade.isExchangeSlTpSynced = false;
+            pendingTrade.needsSlTpSync = true;
+          }
+          if (slTpFailed) {
+            try { incFunnel('real_sl', 'real_sl_placement_failed', symbol); } catch {}
+            if (port.logStructured) {
+              port.logStructured(
+                'error',
+                'REAL_SL_TP',
+                `real_sl_placement_failed for ${symbol} (${canonicalSide}): ${slTpErrMsg || 'unknown error'}`,
+                symbol,
+                { tradeId: proposedTradeId, correlationId, stopLoss: params.stopLoss, takeProfit: params.takeProfit, error: slTpErrMsg }
+              );
+            }
+            if (port.sendTelegramMessage) {
+              try {
+                await port.sendTelegramMessage(
+                  `⚠️ <b>ВНИМАНИЕ: Не удалось выставить SL/TP на бирже!</b>\n` +
+                  `Монета: <b>${symbol}</b> (${canonicalSide})\n` +
+                  `SL: ${params.stopLoss ?? '—'} | TP: ${params.takeProfit ?? '—'}\n` +
+                  `Причина: ${slTpErrMsg || 'false'}\n` +
+                  `Статус: <code>FAILED_RETRY_NEEDED</code> (авто-ретрай включён).`
+                );
+              } catch {}
+            }
           }
           await port.saveTradeDB(pendingTrade, true);
         }
@@ -504,6 +545,7 @@ export async function runCanonicalAutoEntry(
           correlationContext
         };
       } else {
+        const resReason = (resOpen as any)?.reason;
         const errMsg = resOpen?.error || 'Exchange order rejected';
         const cancelTime = Date.now();
         pendingTrade.status = 'CANCELLED';
@@ -515,13 +557,13 @@ export async function runCanonicalAutoEntry(
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'CANCELLED',
-            reason: errMsg
+            reason: resReason || errMsg
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
           params.decisionBundle.events.push({
             time: cancelTime,
             event: 'LIFECYCLE_COMMITTED: CANCELLED',
-            details: { tradeId: proposedTradeId, reason: errMsg }
+            details: { tradeId: proposedTradeId, reason: resReason || errMsg }
           });
         }
 
@@ -530,7 +572,7 @@ export async function runCanonicalAutoEntry(
         return {
           executed: false,
           status: 'CANCELLED',
-          reason: errMsg,
+          reason: resReason || errMsg,
           trade: pendingTrade,
           decision,
           correlationContext

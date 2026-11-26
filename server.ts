@@ -575,8 +575,8 @@ function getAllConfiguredExchangeAccounts() {
   return exchangeExecutionService.getAllConfiguredExchangeAccounts();
 }
 
-async function executeRealOpenOnExchange(symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number) {
-  return exchangeExecutionService.executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit);
+async function executeRealOpenOnExchange(symbol: string, side: string, amount: number, leverage: number, stopLoss?: number | { targetPrice: number; timeoutMs?: number; pollIntervalMs?: number }, takeProfit?: number, options?: { maxNotionalUsd?: number }) {
+  return exchangeExecutionService.executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit, options);
 }
 
 async function setRealTradeSlTpOnExchange(symbol: string, side: string, stopLoss?: number | null, takeProfit?: number | null): Promise<boolean> {
@@ -684,7 +684,7 @@ const tradeManagerService = new TradeManagerService({
   emitSignalsUpdated: () => streamEmitter.emit('signals_updated'),
   executeRealCloseOnExchange: (sym, side) => executeRealCloseOnExchange(sym, side),
   executeRealPartialCloseOnExchange: (sym, side, ratio) => executeRealPartialCloseOnExchange(sym, side, ratio),
-  executeRealOpenOnExchange: (sym, side, amount, lev) => executeRealOpenOnExchange(sym, side, amount, lev),
+  executeRealOpenOnExchange: (sym, side, amount, lev, stopLoss, takeProfit, options) => executeRealOpenOnExchange(sym, side, amount, lev, stopLoss, takeProfit, options),
   setRealTradeSlTpOnExchange: (sym, side, sl, tp) => setRealTradeSlTpOnExchange(sym, side, sl, tp),
   runAiGeneration: (params) => runAiGeneration(params),
   fetchGapCandles: (exchange, symbol, fromTs, toTs) => fetchGapCandles(exchange, symbol, fromTs, toTs),
@@ -708,6 +708,9 @@ const tradeManagerService = new TradeManagerService({
       reason: res.state.reason || undefined
     };
   },
+  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs),
+  sizeAndApproveRealTrade: (params) => realRiskGuard.sizeAndApproveRealTrade(params),
+  getRealPositionsCache: () => realPositionsCache,
   getApiHealth: () => apiHealth,
   commitPaperCloseTx: (params) => executePaperTradeCloseTransaction(dbAtomicStore, params),
   commitPaperDcaTx: (params) => executePaperTradeDcaTransaction(dbAtomicStore, params)
@@ -1291,7 +1294,7 @@ const autopilotEngineService = new AutopilotEngineService({
   isWeexApiSupported: (symbol: string) => isWeexApiSupported(symbol),
   getCcxtClient: (config: any) => getCcxtClient(config),
   fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => fetchCachedRealBalance(client, type, force, context),
-  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number) => executeRealOpenOnExchange(symbol, side, amount, leverage),
+  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, oteOptions?: any, takeProfit?: number, options?: { maxNotionalUsd?: number }) => executeRealOpenOnExchange(symbol, side, amount, leverage, oteOptions, takeProfit, options),
   executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => executeRealCloseOnExchange(symbol, side),
   executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => executeRealPartialCloseOnExchange(symbol, side, ratio),
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => setRealTradeSlTpOnExchange(symbol, side, stopLoss, takeProfit),
@@ -1476,12 +1479,13 @@ const realTradeContext: RealTradeRouterContext = {
   getRealPositionsCache: () => realPositionsCache,
   setRealPositionsCache: (cache: { data: any[]; lastUpdated: number }) => { realPositionsCache = cache; },
   isRealTradingAllowed: () => isRealTradingAllowed(),
-  executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number) => executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit),
+  executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit, options),
   executeWithRetry: <T>(fn: () => Promise<T>, opName?: string, retries?: number, delay?: number) => executeWithRetry(fn, opName, retries, delay),
   formatFuturesSymbol: (symbol: string, exchange?: string) => formatFuturesSymbol(symbol, exchange),
   getGlobalTrueOhlcv: () => GLOBAL_TRUE_OHLCV,
   getApiHealth: () => apiHealth,
-  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs)
+  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs),
+  sizeAndApproveRealTrade: (params) => realRiskGuard.sizeAndApproveRealTrade(params)
 };
 
 const log400 = (path: string, error: string) => {
@@ -1640,7 +1644,7 @@ const paperTradeContext = {
   validatePaperTradeInput: (input: any) => validatePaperTradeInput(input),
   acquireExecutionLock: (sym: string) => acquireExecutionLock(sym),
   releaseExecutionLock: (sym: string) => releaseExecutionLock(sym),
-  executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number) => executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit),
+  executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit, options),
   getUnifiedTradeClosePnl: (side: string, entryPrice: number, closePrice: number, amount: number, leverage: number, costModel?: any) => getUnifiedTradeClosePnl(side, entryPrice, closePrice, amount, leverage, costModel),
   getExchangeLink: (exchange: string, symbol: string) => getExchangeLink(exchange, symbol),
   getTradingAdvice: (side: string, mode: string) => getTradingAdvice(side, mode),
@@ -1655,7 +1659,8 @@ const paperTradeContext = {
   commitPaperOpenTx: (params: any) => executePaperTradeOpenTransaction(dbAtomicStore, params),
   commitPaperDcaTx: (params: any) => executePaperTradeDcaTransaction(dbAtomicStore, params),
   commitPaperCloseTx: (params: any) => executePaperTradeCloseTransaction(dbAtomicStore, params),
-  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs)
+  canOpenRealEntry: (nowTs?: number) => realRiskGuard.canOpenRealEntry(nowTs),
+  sizeAndApproveRealTrade: (params) => realRiskGuard.sizeAndApproveRealTrade(params)
 };
 
 const knowledgeContext: KnowledgeRouterContext = {

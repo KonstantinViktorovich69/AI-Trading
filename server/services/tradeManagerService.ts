@@ -29,7 +29,7 @@ export interface TradeManagerServiceDependencies {
   emitSignalsUpdated: () => void;
   executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => Promise<any>;
   executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => Promise<any>;
-  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number) => Promise<any>;
+  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   runAiGeneration: (params: any) => Promise<{ text?: string }>;
   fetchGapCandles?: (exchange: any, symbol: string, fromTs: number, toTs: number) => Promise<any>;
@@ -46,6 +46,9 @@ export interface TradeManagerServiceDependencies {
   setIsCircuitBreakerActive?: (val: boolean) => void;
   isRealRiskGuardLocked?: () => boolean;
   onRealBalanceSample?: (equityUsd: number, nowTs?: number) => { tripped: boolean; drawdownPct: number; reason?: string } | void;
+  canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number };
+  getRealPositionsCache?: () => { data: any[]; lastUpdated: number };
   getApiHealth?: () => Record<string, any>;
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
@@ -61,6 +64,8 @@ export class TradeManagerService {
   private lastDayCheck: string = new Date().toISOString().split('T')[0];
   private cachedRealBalanceResult: any = null;
   private lastRealBalanceFetchTime: number = 0;
+  private lastRealBalanceResultWasFresh: boolean = false;
+  private lastRealBalanceFallbackReason: 'none' | 'rate_limit_429' | 'error' | 'ttl_cache' | 'force_throttle' = 'none';
   private lastExchangeRateLimitTime: number = 0;
 
   constructor(deps: TradeManagerServiceDependencies, initialValues?: {
@@ -152,11 +157,27 @@ export class TradeManagerService {
     this.lastExchangeRateLimitTime = Date.now();
   }
 
+  public getLastRealBalanceFetchInfo(): {
+    fetchedAt: number;
+    isFresh: boolean;
+    usedFallbackCache: boolean;
+    fallbackReason: 'none' | 'rate_limit_429' | 'error' | 'ttl_cache' | 'force_throttle';
+  } {
+    return {
+      fetchedAt: this.lastRealBalanceFetchTime,
+      isFresh: this.lastRealBalanceResultWasFresh,
+      usedFallbackCache: !this.lastRealBalanceResultWasFresh && this.cachedRealBalanceResult !== null,
+      fallbackReason: this.lastRealBalanceFallbackReason
+    };
+  }
+
   public async fetchCachedRealBalance(client: any, type: string, force = false, desc = 'fetchBalance'): Promise<any> {
     const now = Date.now();
     
     // Если биржа вернула 429 в течение последних 5 минут, не трогаем ее API во избежание блокировки ключей
     if (now - this.lastExchangeRateLimitTime < 300000) {
+      this.lastRealBalanceResultWasFresh = false;
+      this.lastRealBalanceFallbackReason = 'rate_limit_429';
       if (this.cachedRealBalanceResult) {
         console.log(`[BALANCE CACHE] Биржа временно на паузе после лимита (429), тихо возвращаем кэшированный баланс.`);
         return this.cachedRealBalanceResult;
@@ -169,10 +190,14 @@ export class TradeManagerService {
     // Кэшируем на 120 секунд для Weex и на 45 секунд для остальных бирж по умолчанию
     const cacheDuration = isWeex ? 120000 : 45000;
     if (!force && this.cachedRealBalanceResult && (now - this.lastRealBalanceFetchTime < cacheDuration)) {
+      this.lastRealBalanceResultWasFresh = false;
+      this.lastRealBalanceFallbackReason = 'ttl_cache';
       return this.cachedRealBalanceResult;
     }
     // Защита от слишком частых force-запросов (минимум 10 секунд между запросами на получение фактического баланса)
     if (force && this.cachedRealBalanceResult && (now - this.lastRealBalanceFetchTime < 10000)) {
+      this.lastRealBalanceResultWasFresh = false;
+      this.lastRealBalanceFallbackReason = 'force_throttle';
       return this.cachedRealBalanceResult;
     }
     
@@ -184,10 +209,16 @@ export class TradeManagerService {
       );
       if (balance) {
         this.cachedRealBalanceResult = balance;
-        this.lastRealBalanceFetchTime = now;
+        this.lastRealBalanceFetchTime = Date.now();
+        this.lastRealBalanceResultWasFresh = true;
+        this.lastRealBalanceFallbackReason = 'none';
+      } else {
+        this.lastRealBalanceResultWasFresh = false;
       }
       return balance;
     } catch (err: any) {
+      this.lastRealBalanceResultWasFresh = false;
+      this.lastRealBalanceFallbackReason = 'error';
       if (this.cachedRealBalanceResult) {
         console.log(`[BALANCE CACHE] Запрос fetchBalance не удался (${err.message || err}), тихо возвращаем закэшированный баланс.`);
         return this.cachedRealBalanceResult;
@@ -382,8 +413,12 @@ export class TradeManagerService {
       isCircuitBreakerActive: () => this.getIsCircuitBreakerActive(),
       triggerCircuitBreaker: (reason: string) => this.triggerCircuitBreaker(reason),
       onRealBalanceSample: this.deps.onRealBalanceSample,
+      canOpenRealEntry: this.deps.canOpenRealEntry,
+      sizeAndApproveRealTrade: this.deps.sizeAndApproveRealTrade,
+      getRealPositionsCache: this.deps.getRealPositionsCache,
       getCcxtClient: this.deps.getCcxtClient,
       fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => this.fetchCachedRealBalance(client, type, force, context),
+      getLastRealBalanceFetchInfo: () => this.getLastRealBalanceFetchInfo(),
       saveTradeDB: this.deps.saveTradeDB,
       saveBalanceDB: this.deps.saveBalanceDB,
       saveKnowledgeDB: this.deps.saveKnowledgeDB,

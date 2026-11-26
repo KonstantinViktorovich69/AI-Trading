@@ -27,7 +27,7 @@ export interface AutopilotEngineServiceDependencies {
   isWeexApiSupported: (symbol: string) => boolean;
   getCcxtClient: (config: any) => any;
   fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => Promise<any>;
-  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number) => Promise<any>;
+  executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, oteOptions?: any, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => Promise<any>;
   executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
@@ -46,7 +46,7 @@ export interface AutopilotEngineServiceDependencies {
   commitPaperCloseTx?: (params: { tradeId: string; closeEventId: string; correlationId?: string; closeRatio: number; pnl: number; isFullClose: boolean; tradeUpdates?: any; historyEntry?: any }) => Promise<any>;
   commitPaperDcaTx?: (params: { tradeId: string; dcaAmount: number; updatedTradeFields?: Record<string, any>; historyEntry?: any; correlationId?: string }) => Promise<any>;
   canOpenRealEntry?: (nowTs?: number) => { allowed: boolean; reason?: string };
-  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number };
+  sizeAndApproveRealTrade?: (params: { marginUsd: number; leverage: number; slDistFrac: number; openRealTrades: any[]; minNotionalUsd?: number; nowTs?: number }) => { approved: boolean; reason?: string; cappedMarginUsd: number; cappedNotionalUsd: number; maxNotionalUsd: number };
   getAiGatewayHealth?: () => any;
 }
 
@@ -140,7 +140,9 @@ export class AutopilotEngineService {
       setRealTradeSlTpOnExchange: this.deps.setRealTradeSlTpOnExchange,
       runAiGeneration: this.deps.runAiGeneration,
       commitPaperCloseTx: this.deps.commitPaperCloseTx,
-      commitPaperDcaTx: this.deps.commitPaperDcaTx
+      commitPaperDcaTx: this.deps.commitPaperDcaTx,
+      canOpenRealEntry: this.deps.canOpenRealEntry,
+      sizeAndApproveRealTrade: this.deps.sizeAndApproveRealTrade
     };
 
     await runAiExpertTraderLoop(expertDeps);
