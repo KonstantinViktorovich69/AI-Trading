@@ -70,10 +70,12 @@ export interface VirtualTradeEngineDependencies {
 
 let lastWeekCheckTime = 0;
 let lastRealDrawdownCheckTime = 0;
+let loggedFirstRealEquityWithOpenPosition = false;
 
 export function resetVirtualTradeEngineTimersForTest(): void {
   lastWeekCheckTime = 0;
   lastRealDrawdownCheckTime = 0;
+  loggedFirstRealEquityWithOpenPosition = false;
 }
 
 export function buildExitPolicyConfig(globalSettings: any, trade: any): ExitPolicySettings {
@@ -200,9 +202,10 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
           );
           const posCache = deps.getRealPositionsCache?.();
           const freshPositions = (posCache && (sampleNow - posCache.lastUpdated <= 90_000)) ? posCache.data : [];
+          const openRealTradesList = openTradesCache.filter(t => t.isReal);
           const equityDetails = computeRealEquityUsd({
             balance,
-            openRealTrades: openTradesCache.filter(t => t.isReal),
+            openRealTrades: openRealTradesList,
             realPositions: freshPositions,
             wsTickers: deps.getWsTickers(),
             globalCcxtTickers: deps.getGlobalCcxtTickers(),
@@ -210,6 +213,28 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
           });
           const equityUsd = equityDetails.equityUsd;
           const genuineSampleTs = (fetchInfo && fetchInfo.fetchedAt > 0) ? fetchInfo.fetchedAt : sampleNow;
+
+          if (!loggedFirstRealEquityWithOpenPosition && (openRealTradesList.length > 0 || freshPositions.length > 0)) {
+            loggedFirstRealEquityWithOpenPosition = true;
+            const infoRows = Array.isArray(balance?.info) ? balance.info : [];
+            const usdtRow = infoRows.find((r: any) => String(r?.asset || r?.currency || '').toUpperCase() === 'USDT');
+            const infoUnrealizePnl = usdtRow?.unrealizePnl !== undefined ? Number(usdtRow.unrealizePnl) : null;
+            const positionsUnrealizeSum = freshPositions.reduce((acc: number, p: any) => {
+              const raw = p?.unrealizedPnl ?? p?.unrealizePnl ?? p?.info?.unrealizePnl;
+              const num = Number(raw);
+              return acc + (Number.isFinite(num) ? num : 0);
+            }, 0);
+            console.log('[REAL EQUITY DIAGNOSTIC]', JSON.stringify({
+              total: Number(balance?.USDT?.total ?? balance?.total?.USDT ?? 0),
+              infoUnrealizePnl,
+              positionsCount: freshPositions.length,
+              positionsUnrealizeSum: Number(positionsUnrealizeSum.toFixed(4)),
+              openRealTradesCount: openRealTradesList.length,
+              equitySource: equityDetails.source,
+              unrealizedPnlUsed: equityDetails.unrealizedPnlUsd,
+              equityUsd
+            }));
+          }
 
           // R1: Never refresh RealRiskGuard equity timestamp on error/429/TTL cache hits
           if (!isStaleFallbackCache && deps.onRealBalanceSample && equityUsd > 0) {

@@ -30,8 +30,32 @@ export interface ExpressAppFactoryContexts {
   timeMachineContext?: TimeMachineRouterContext;
 }
 
+function isBlockedAiStudioAssetPath(rawPath: string): boolean {
+  let decoded = rawPath || '';
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep rawPath when malformed percent encoding
+  }
+  const normalized = path.posix.normalize(decoded.replace(/\\/g, '/')).toLowerCase();
+  return (
+    normalized === '/assets/aistudio' ||
+    normalized.startsWith('/assets/aistudio/') ||
+    normalized === '/public/assets/aistudio' ||
+    normalized.startsWith('/public/assets/aistudio/')
+  );
+}
+
 export function createExpressApp(contexts: ExpressAppFactoryContexts): Express {
   const app = express();
+
+  // P1 Security Guard: never serve uploaded attachment folder (public/assets/aistudio/*) as static assets
+  app.use((req, res, next) => {
+    if (isBlockedAiStudioAssetPath(req.path)) {
+      return res.status(404).json({ success: false, error: 'Not found' });
+    }
+    next();
+  });
 
   // Basic Middlewares
   app.use(express.json());
@@ -92,7 +116,15 @@ export function createExpressApp(contexts: ExpressAppFactoryContexts): Express {
   return app;
 }
 
-export async function setupStaticAndViteMiddleware(app: Express, isProd = process.env.NODE_ENV === 'production', httpServer?: import('http').Server): Promise<void> {
+export async function setupStaticAndViteMiddleware(app: Express, isProd = process.env.NODE_ENV === 'production', httpServer?: import('http').Server, distDirOverride?: string): Promise<void> {
+  // Ensure direct setupStaticAndViteMiddleware mounts also block /assets/aistudio/* even if called standalone
+  app.use((req, res, next) => {
+    if (isBlockedAiStudioAssetPath(req.path)) {
+      return res.status(404).json({ success: false, error: 'Not found' });
+    }
+    next();
+  });
+
   if (!isProd) {
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), 'vite.config.ts'),
@@ -115,7 +147,7 @@ export async function setupStaticAndViteMiddleware(app: Express, isProd = proces
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const distPath = distDirOverride || path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*all', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

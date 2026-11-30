@@ -29,7 +29,7 @@
 | `AUTH_REQUIRED` | не задана (`undefined`) | **ENV** | При значениях `'1'` или `'true'` переводит режим аутентификации в `'api-key'` (если явно не задан `AUTH_MODE`) | `server/middleware/auth.ts:37` | Экспортировать `AUTH_REQUIRED=1` или `AUTH_REQUIRED=true` в окружении процесса |
 | `AUTH_MODE` | не задана (`NODE_ENV==='production'` -> `'api-key'`, иначе `'disabled'`) | **ENV** | Задаёт режим проверки HTTP-запросов: `'disabled'` (запрещён в production -> 403), `'session'` (HttpOnly cookie `session_token` с TTL 12ч + CSRF-проверка Origin), `'api-key'` (`X-API-Key` / `Bearer` / cookie) | `server/middleware/auth.ts:29-45,212-273`, `server.ts:1735-1743` | Задать `AUTH_MODE=session` или `AUTH_MODE=api-key` в окружении |
 | `API_KEY` (алиасы `API_ACCESS_KEY`, `ADMIN_API_KEY`) | не задана (`undefined`) | **ENV** | Секретный ключ доступа для проверки в `validateApiKey()` (с `crypto.timingSafeEqual`). Обязателен в production | `server/middleware/auth.ts:25-27,61-65,265-269` | Задать `API_KEY=...` (или `API_ACCESS_KEY` / `ADMIN_API_KEY`) в переменных окружения (`.env`) |
-| `OWNER_ID` | `"polyakovats3110@gmail.com"` (`DEFAULT_OWNER_ID` в `server/config/owner.ts:8`) | **ENV** | Идентификатор владельца для привязки/фильтрации записей в БД и правил базы знаний | `server/config/owner.ts:8-14`, `server.ts:84,754,1618`, `server/routes/knowledgeRoutes.ts:251` | Задать `OWNER_ID=<email/id>` в переменных окружения |
+| `OWNER_ID` | не задана (дефолт `DEFAULT_OWNER_ID` в `server/config/owner.ts:8`) | **ENV** | Идентификатор владельца для привязки/фильтрации записей в БД и правил базы знаний | `server/config/owner.ts:8-14`, `server.ts:84,754,1618`, `server/routes/knowledgeRoutes.ts:251` | Задать `OWNER_ID=<id>` в переменных окружения |
 | `HOST` | `127.0.0.1` в dev / `0.0.0.0` в `NODE_ENV=production` | **ENV** | Сетевой интерфейс, на котором HTTP-сервер вызывает `.listen(PORT, HOST)` | `server.ts:1733-1743` | Задать `HOST=0.0.0.0` (или нужный адрес) в переменных окружения / CLI |
 
 ---
@@ -86,9 +86,44 @@
 | `isCommitteeConsensusCheckEnabled` | `true` | **B** | Отклоняет `32.2%–33.5%` кандидатов сканера (`shield_consensus|committee_consensus_low`: `43,189` за 24ч на 15.11). |
 | `isOteEntryEnabled` | `true` | **B** | Переводит одобренные входы в лимитную очередь OTE (`ote_queued`: `25`, `opened|auto_entry_virtual_success`: `15` за 24ч на 15.11). |
 | `isSessionFilterEnabled` | `true` (все 5 сессий разрешены) | **B** | Фильтр активен, но при всех 5 разрешённых сессиях и `blockedHoursUtc: []` блокировок не создаёт (`0` отказов). |
-| `btcFreshnessFastLoopEnabled` | не задан (`false`) | **B** | В живом `settings.json` выключен (по умолчанию `false`); не запущен в Round 8 («НЕ НАВРЕДИ»). |
-| `aiDailyBudgetEnabled` / `aiDailyBudgetCalls` | не заданы (`false` / `20`) | **B** | В живом `settings.json` выключены (по умолчанию `false` / `20`); не активированы в Round 8 («НЕ НАВРЕДИ»). |
+| `btcFreshnessFastLoopEnabled` | `true` (`settingsManager.ts:193` дефолт `false`; включён в `settings.json:86` в Раунде 12) | **B** | Активирует 60-сек цикл `updateBtcFreshnessFast()` (`server.ts:1107,1180` -> `marketDataCollectorService.ts:691`) только для `BTC/USDT:USDT` (`15m`/`1h`) с обновлением `regimeUpdatedAt` без перезаписи `updatedAt` полного сканера. |
+| `aiDailyBudgetEnabled` / `aiDailyBudgetCalls` | `false` / `20` | **B** | В живом `settings.json` бюджет `aiDailyBudgetEnabled` выключен (`false`), квота бесплатного тарифа (20 RPD) при `429` переводит `aiGatewayService` в 10-минутный cooldown без подмены модели. |
 | `evidenceUsesArchive` | `false` (`settingsManager.ts:191`) | **B** | Включает объединение `DB ∪ data/trades-archive.jsonl` (дедупликация по `id`, read-only) для `evaluateEvidenceGate` и `buildEvidenceReport` без изменения критериев гейта. По умолчанию `false`. |
 | `disabledPatterns` | `[]` (`settingsManager.ts:192`) | **B** | Список названий паттернов, подавляемых в `evaluateScannerPatternPure` / `executeUpdateSignalsCache` до `NEUTRAL` (`matchedPattern: 'None'`, `scoreBonus: 0`) при сохранении сканирования всех остальных. По умолчанию `[]`. |
+| `realRiskGuardEnabled` / `realStartingDepositUsd` / `realMaxDrawdownPct` / `realPerTradeRiskPct` | `true` / `150` / `3` / `0.75` | **I** | Параметры `RealRiskGuard` (`server/services/realRiskGuard.ts`) для реального контура: стартовый депозит 150 USDT, макс. просадка от HWM 3% (`4.50 USDT` при 150), риск на сделку `0.75%` equity. На виртуальный контур не влияют. |
+| `evidenceRequiredExitLogicVersion` | `null` (`settingsManager.ts:202` и `settings.json`) | **I** | Опциональный фильтр версии логики выходов (`exitLogicVersion >= N`) в `evidenceGate.ts` и `evidenceReport.ts:220-240`; в текущем `settings.json` стоит `null` (не фильтрует, но когорта `byExitLogicVersion` считается). |
+
+---
+
+## 4. Изменения поведения в `c997fd6` и последующих доработках Раундов 11–14 (M0.1, M0.2, M0.8)
+
+> Примечание по трассировке git: каталог `.git` в рабочем пространстве отсутствует, поэтому точный построчный git diff `c997fd6` проверить нельзя (`НЕ ПРОВЕРЕНО: нет .git`). Ниже зафиксировано фактическое поведение текущей кодовой базы относительно предшествующего состояния (`82642b4`).
+
+### 4.1. M0.1: Разделение свежести режима BTC и полного OHLCV (`btcFreshnessFastLoopEnabled`)
+- **Было (в базовом цикле без `fast loop`):** обновление `GLOBAL_TRUE_OHLCV['BTCUSDT'].updatedAt` зависело от полного цикла `updateTrueOHLCV()` по десяткам монет (`>160–300с`), из-за чего `entryGate` регулярно ставил входы на паузу по устареванию BTC.
+- **Стало (`server.ts:1107,1180`, `server/services/marketDataCollectorService.ts:688-757`, `server/services/entryGate.ts`):**
+  - В `settings.json` включён `btcFreshnessFastLoopEnabled: true` (при дефолте `false` в `settingsManager.ts:193`).
+  - Раз в ~60с через `runGuarded('btc_freshness_fast', 60000, ...)` запрашиваются только свечи `BTC/USDT:USDT` (`15m` и `1h`).
+  - Метод `recalculateIndicatorsForSymbol(..., { preserveUpdatedAt: true, setRegimeUpdatedAt: nowTs })` обновляет `regimeUpdatedAt`, не затирая `updatedAt` полного скана, что поддерживает актуальный `marketRegime` без маскировки устаревания остальных монет.
+
+### 4.2. M0.2: Поведение `aiGatewayService` при `429 RESOURCE_EXHAUSTED` и авто-торговля без ИИ
+- **Модель и отказ переключения (`server/services/aiGatewayService.ts:704-743`):** автоматическое переключение на `FALLBACK_AI_MODEL` (`gemini-flash-latest`) жёстко ограничено только ошибками перегрузки `503 / UNAVAILABLE`. При `429 RESOURCE_EXHAUSTED` модель **не переключается**.
+- **Cooldown и fallback (`aiGatewayService.ts:727-737`):** при `429` устанавливается `serverGeminiCooldownUntil = nowTs + 10 * 60 * 1000`, `lastCooldownReason = 'QUOTA'`, возвращается детерминированный `{ isFallback: true, fallbackReason: 'QUOTA' }`.
+- **Потребители `isFallback` (`d54ae98`):** проверка `isFallback` встроена во все 8 ИИ-потребителей (`autoPilotEngine.ts:338`, `expertAdvisorService.ts:615`, `retrospectiveEngine.ts:139,142`, `quantRiskEngine.ts:568,632`, `aiOptimizationWorker.ts:98,398,715`, `aiRoutes.ts:257,327,487`, `knowledgeRoutes.ts:134,316`, `settingsRoutes.ts:612`) — при квоте `expertAdvisorService` переходит в `[Квант-Режим]` (`executeRuleBasedTradeFallback`), а автопилот продолжает работу полностью детерминированно без ИИ. `/api/system/health` (`systemRoutes.ts:20,575-662`) отдает `tradingWithoutAi` и `nextResetUtc` по полуночи `America/Los_Angeles`.
+
+### 4.3. Изменения торговой логики и защиты реального счёта (`c997fd6`–`d54ae98`)
+1. **Логика выходов `EXIT_LOGIC_VERSION = 2` (`server/services/exitPolicy.ts`, `structuralExitLevels.ts`, `autoEntryService.ts`):**
+   - В новых сделках проставляется `exitLogicVersion: 2`; `computeTp4FloorPct()` учитывает `leverage`, волатильность и минимальный net PnL (`>= 6.0%` + `0.20%` комиссий/слиппеджа).
+   - `buildSyncedTpStages()` при низком плече ограничивает `TP1` до `<= 35%` с перераспределением в `TP2`/`TP3` и масштабирует лестницу при сжатии `wallAdjustedTp`.
+   - `buildExitPolicyConfig()` (`virtualTradeEngine.ts:81-112`) унифицирует параметры выхода (пороги PTTP `12%/18%/35%`, `enableStagnationTimeout: true` 8ч/`0.5%`, trailing stop триггер `14.0%` ROE / дистанция `3.0%` ROE с полом безубытка).
+2. **Охрана реального депозита (`RealRiskGuard` в `server/services/realRiskGuard.ts`, `virtualTradeEngine.ts:188-259`):**
+   - Контур с HWM, постоянной блокировкой при просадке `>= 3%` (`4.50 USDT` при 150 USDT) в `data/real_risk_state.json`, ручным сбросом через `POST /api/system/real-risk/rearm` (`{ confirm: "REARM" }`) с историей `rearmHistory` / `rearmCount` / `cumulativeDrawdownFromDepositPct`.
+   - Запрос баланса принудительно с `force = true`; при stale/429-кэше метка `equityUpdatedAt` не обновляется (`> 90с` -> `real_guard_stale_equity`).
+   - Лимит риска на сделку `0.75%` equity, суммарный открытый риск + просадка `<= 3%`, без пола `20 USDT`, преордерный отказ `real_guard_exchange_min_exceeds_cap`, все 3 пути DCA и ручные роуты (HTTP 403) проходят через `RealRiskGuard`.
+   - Ошибка постановки биржевого SL/TP маркируется `slTpStatus = 'FAILED_RETRY_NEEDED'`, метрикой `real_sl_placement_failed` и пересинхронизируется в watchdog каждые ~20с (`virtualTradeEngine.ts:285-312`).
+
+### 4.4. M0.8: Синхронизация `package.json` и `package-lock.json`
+- До аудита Раунда 14 в `package.json` стояла `"@google/genai": "^3.3.0"`, тогда как `package-lock.json` содержал `"^1.29.0"`.
+- Выполнено `npm install --package-lock-only` — расхождение устранено (`0` несовпадений между `package.json` и `package-lock.json` по `dependencies` и `devDependencies`).
 
 

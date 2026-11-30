@@ -31,4 +31,5 @@ data/recovered/
 data/_persistence_probe.json
 data/backups/_persistence_probe_copy.json
 data/real_risk_state.json
-
+public/assets/aistudio/Paste_*
+public/assets/aistudio/*.jsonl

@@ -1,14 +1,14 @@
 {
   "settings": {
     "main": {
-      "virtualBalance": 72.61,
-      "startOfDayBalance": 75.68,
-      "lastResetDate": "2026-11-26",
-      "startOfWeekBalance": 75.61,
+      "virtualBalance": 69.61,
+      "startOfDayBalance": 75.61,
+      "lastResetDate": "2026-11-28",
+      "startOfWeekBalance": 72.61,
       "lastWeekCheckTime": 1790150445705,
       "userId": "polyakovats3110@gmail.com",
-      "updatedAt": 1795700500179,
-      "virtualEquity": 75.61,
+      "updatedAt": 1795888854909,
+      "virtualEquity": 72.61,
       "uiStatsResetTimestamp": 1791122286530
     },
     "globalConfig": {
@@ -115,8 +115,8 @@
       "requireModelMaturity": true,
       "modelMinSamplesForAdjustment": 100
     },
-    "virtualBalance": 72.61,
-    "startOfDayBalance": 75.68
+    "virtualBalance": 69.61,
+    "startOfDayBalance": 75.61
   },
   "trades": [
     {
@@ -13542,7 +13542,7 @@
       "margin": 3,
       "initialMargin": 3,
       "leverage": 2,
-      "status": "OPEN",
+      "status": "CLOSED",
       "openTime": 1795700247365,
       "mode": "AUTO",
       "isReal": false,
@@ -13767,6 +13767,12 @@
           "type": "OPEN",
           "price": 0.055187,
           "amount": 3
+        },
+        {
+          "time": 1795887999024,
+          "type": "CLOSE",
+          "price": 0.05517,
+          "amount": 3
         }
       ],
       "marketType": "FUTURES",
@@ -13870,6 +13876,361 @@
       "maxReachedUnleveragedPnl": 0,
       "slViolationSeconds": 0,
       "aiAdvice": "[Авто-правила Агента №1 [Пауза Gemini / Квант-Защита]] Позиция удерживается (HOLD). PnL: -0.06%. Защитные механизмы PTTP, Z-Shield и стоп-ордера активны.",
+      "userId": "polyakovats3110@gmail.com",
+      "closeReason": "System Cleanup (Stale/Ghost)",
+      "isSystemCleanup": true,
+      "isForcedReset": true,
+      "closeReasonCode": "FORCED_RESET",
+      "closePriceSource": "LAST_KNOWN",
+      "closeTime": 1795887999024,
+      "closePrice": 0.05517,
+      "pnl": -0.00784826136590173,
+      "pnlPercent": -0.2616087121967243,
+      "outcome": 0
+    },
+    {
+      "id": "TR-1795888612488-D1",
+      "symbol": "BULLA/USDT:USDT",
+      "side": "LONG",
+      "action": "BUY",
+      "entryPrice": 0.05186,
+      "amount": 3,
+      "initialAmount": 3,
+      "margin": 3,
+      "initialMargin": 3,
+      "leverage": 2,
+      "status": "OPEN",
+      "openTime": 1795888612514,
+      "mode": "AUTO",
+      "isReal": false,
+      "isPaper": true,
+      "dataOrigin": "PAPER",
+      "decisionSource": "COMMITTEE",
+      "marketRegime": "RANGING_FLAT",
+      "decisionTrace": {
+        "id": "dt_1795888548932_s60y9x",
+        "timestamp": 1795888548932,
+        "symbol": "BULLA/USDT:USDT",
+        "side": "LONG",
+        "marketRegime": "RANGING_FLAT",
+        "regimeConfidence": 0.82,
+        "factors": [
+          {
+            "name": "RSI_15M",
+            "category": "TECHNICAL",
+            "value": 36,
+            "weight": 15,
+            "direction": "NEUTRAL",
+            "passed": true,
+            "notes": "RSI на уровне 36.0 (Нейтральный)"
+          },
+          {
+            "name": "SAR_REVERSAL_TRIGGER",
+            "category": "TECHNICAL",
+            "value": 1,
+            "weight": 20,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Parabolic SAR переключился в сторону входа"
+          },
+          {
+            "name": "VOLUME_CLIMAX_SPIKE",
+            "category": "VOLUME",
+            "value": "0.9x",
+            "weight": 18,
+            "direction": "LONG",
+            "passed": false,
+            "notes": "Аномальный всплеск объема торгов: 0.9x от среднего"
+          },
+          {
+            "name": "BOTTOM_WICK_REJECTION",
+            "category": "STRUCTURE",
+            "value": "54.0%",
+            "weight": 15,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Размер разворотного фитиля: 54.0% (отказ от продолжения движения)"
+          },
+          {
+            "name": "LIQUIDITY_SWEEP",
+            "category": "STRUCTURE",
+            "value": "CONFIRMED",
+            "weight": 15,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Зафиксировано снятие ликвидности за локальным экстремумом"
+          },
+          {
+            "name": "MARKET_STRUCTURE_SHIFT_BOS_CHOCH",
+            "category": "STRUCTURE",
+            "value": "CONFIRMED",
+            "weight": 15,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Локальный слом структуры (BOS/ChoCh) подтвержден"
+          }
+        ],
+        "agentVotes": [
+          {
+            "agentId": "scout_agent",
+            "agentName": "ИИ-Сканер (Scout Agent)",
+            "role": "SCOUT",
+            "vote": "APPROVE_LONG",
+            "confidence": 92,
+            "assignedWeight": 1,
+            "weightedScore": 92,
+            "reason": "Обнаружен паттерн \"⚡ 1m Spire Climax Bottom (Шпиль снизу)\"",
+            "timestamp": 1795888548932
+          },
+          {
+            "agentId": "bull_analyst",
+            "agentName": "Бычий Аналитик (Bull Analyst)",
+            "role": "BULL_ANALYST",
+            "vote": "APPROVE_LONG",
+            "confidence": 92,
+            "assignedWeight": 1,
+            "weightedScore": 92,
+            "reason": "Бычий импульс с RSI 36.0",
+            "timestamp": 1795888548932
+          },
+          {
+            "agentId": "bear_analyst",
+            "agentName": "Медвежий Аналитик (Bear Analyst)",
+            "role": "BEAR_ANALYST",
+            "vote": "HOLD",
+            "confidence": 82,
+            "assignedWeight": 0.2,
+            "weightedScore": 16.4,
+            "reason": "Продажи иссякли (давление продавцов отсутствует)",
+            "timestamp": 1795888548932
+          },
+          {
+            "agentId": "liquidity_hunter",
+            "agentName": "Охотник за Ликвидностью (Liquidity Hunter)",
+            "role": "LIQUIDITY_HUNTER",
+            "vote": "APPROVE_LONG",
+            "confidence": 90,
+            "assignedWeight": 1,
+            "weightedScore": 90,
+            "reason": "Снятие ликвидности подтверждено",
+            "timestamp": 1795888548932
+          },
+          {
+            "agentId": "risk_sentinel",
+            "agentName": "Риск-Страж (Risk Sentinel)",
+            "role": "RISK_SENTINEL",
+            "vote": "APPROVE_LONG",
+            "confidence": 85,
+            "assignedWeight": 1.2,
+            "weightedScore": 102,
+            "reason": "Риск-фильтры пройдены успешно",
+            "timestamp": 1795888548932
+          }
+        ],
+        "consensusScore": 87,
+        "requiredScore": 68,
+        "passedConsensus": true,
+        "rejectionReasons": [],
+        "executionMode": "PAPER",
+        "triggerPattern": "⚡ 1m Spire Climax Bottom (Шпиль снизу)",
+        "metadata": {
+          "indicatorsSource": "OHLCV",
+          "hasRealOhlcv": true,
+          "volumeSpike": 0.9,
+          "dataQuality": "REAL",
+          "estimatedFields": []
+        }
+      },
+      "stopLoss": 0.051283,
+      "takeProfit": 0.052424,
+      "tpStages": [
+        {
+          "targetPrice": 0.052154,
+          "targetPercent": 0.22,
+          "closeRatio": 0.35,
+          "executed": false
+        },
+        {
+          "targetPrice": 0.05225,
+          "targetPercent": 0.41,
+          "closeRatio": 0.37,
+          "executed": false
+        },
+        {
+          "targetPrice": 0.052347,
+          "targetPercent": 0.59,
+          "closeRatio": 0.2,
+          "executed": false
+        },
+        {
+          "targetPrice": 0.052424,
+          "targetPercent": 0.74,
+          "closeRatio": 1,
+          "executed": false
+        }
+      ],
+      "gridOrders": [],
+      "correlationId": "corr_mv_1795888548946_p19gl",
+      "correlationContext": {
+        "correlationId": "corr_mv_1795888548946_p19gl",
+        "proposedTradeId": "TR-1795888612488-D1",
+        "entryIntentId": "intent_1795888548946_ny9es35",
+        "signalId": "sig_1795888548946",
+        "strategyId": "CANONICAL_QUANT_SCALP_V2",
+        "strategyVersion": "2.1.0",
+        "stateRevision": 1295935,
+        "emittedAt": 1795888612492
+      },
+      "entryIntentId": "intent_1795888548946_ny9es35",
+      "intentId": "intent_1795888548946_ny9es35",
+      "tradeIntentId": "intent_1795888548946_ny9es35",
+      "signalId": "sig_1795888548946",
+      "strategyId": "CANONICAL_QUANT_SCALP_V2",
+      "strategyVersion": "2.1.0",
+      "matchedRuleIds": [
+        "rule-1792316263319-0bp32an-839",
+        "adv_26"
+      ],
+      "matchedRules": [
+        "rule-1792316263319-0bp32an-839",
+        "adv_26"
+      ],
+      "features": [
+        0,
+        14,
+        0.20833587088584923,
+        8.424891395552091,
+        1.160357618413543,
+        1,
+        -0.17941719717488447,
+        0.5396825396825409,
+        0,
+        12.868147853890791,
+        -1
+      ],
+      "committeeDecisionId": "comm_1795888612492_4fbpp",
+      "agentDecisionIds": [
+        "dec_hunter_1795888612492_91v2j",
+        "dec_bear_1795888612492_b3o2v",
+        "comm_1795888612492_4fbpp"
+      ],
+      "stateRevision": 1295935,
+      "lineageStatus": "COMPLIANT",
+      "history": [
+        {
+          "time": 1795888612514,
+          "type": "OPEN",
+          "price": 0.05186,
+          "amount": 3
+        }
+      ],
+      "marketType": "FUTURES",
+      "resolvedMarketType": "FUTURES",
+      "requestedMode": "HYBRID",
+      "allowedDirections": "BOTH",
+      "scannerSide": "LONG",
+      "strategySide": "LONG",
+      "committeeSide": "LONG",
+      "executionSide": "LONG",
+      "gateDiagnostics": {
+        "dataCompleteness": true,
+        "spreadSafety": true,
+        "spreadGate": true,
+        "liquiditySafety": true,
+        "volumeGate": true,
+        "strictLiquidityWouldBlock": false,
+        "fundingSafety": true,
+        "fundingGate": true,
+        "strategy_ADAPTIVE_DYNAMIC": true,
+        "sideInvariantMatch": true,
+        "directionAllowed": true,
+        "patternNotBlacklisted": true,
+        "confidenceGate": true
+      },
+      "sourcePath": "MAIN_VIRTUAL",
+      "exitLogicVersion": 2,
+      "aiAvailableAtEntry": true,
+      "entryFlagsSnapshot": {
+        "btcFreshnessFastLoopEnabled": true,
+        "evidenceUsesArchive": false,
+        "disabledPatterns": []
+      },
+      "configVersion": "8485f20f-aca42b2b",
+      "buildId": "8485f20f",
+      "processStartedAt": 1795887997445,
+      "featuresVersion": 2,
+      "entryDiagnostics": {
+        "indicatorsSource": "OHLCV",
+        "dataQuality": "REAL",
+        "estimatedFields": [],
+        "featuresVersion": 2,
+        "features": [
+          0,
+          14,
+          0.20833587088584923,
+          8.424891395552091,
+          1.160357618413543,
+          1,
+          -0.17941719717488447,
+          0.5396825396825409,
+          0,
+          12.868147853890791,
+          -1
+        ],
+        "featuresHadIndicators": true,
+        "featuresV2": [
+          0,
+          14,
+          0.20833587088584923,
+          8.424891395552091,
+          1.160357618413543,
+          0,
+          -0.9669904291154459,
+          0.5396825396825409,
+          0,
+          12.868147853890791,
+          -1
+        ],
+        "featuresV2HadIndicators": true,
+        "featuresV2KeyUsed": "BULLAUSDT",
+        "quantPV2": null,
+        "aiScoreRaw": 92,
+        "kbPenalty": 0,
+        "kbPenaltyCapped": 0,
+        "kbBonus": 3,
+        "quantP": 0.99,
+        "aiScoreFinal": 95,
+        "volume24h": 10581325.436,
+        "volumeSpike": 0.9,
+        "marketRegime": "RANGING_FLAT",
+        "cellVerdict": {
+          "cellKey": "Шпиль на 1м (1m Spire Climax)|LONG|RANGING_FLAT",
+          "level": "none",
+          "n": 0,
+          "verdict": "NEUTRAL",
+          "adjustment": 0
+        },
+        "shadow": {
+          "regimeReal": "RANGING_FLAT",
+          "wouldBlockEstimatedFeatures": false,
+          "pSideAware": 0.99,
+          "pAdjustmentWouldBeZero": true,
+          "strictLiquidityWouldBlock": false
+        }
+      },
+      "matchedRuleTexts": [
+        "Контроль рисков и стакана: Вето на открытие сделок при спреде >0.40% или недостаточной ликвидности в стакане, ограничение плеча до 10x на альтах, запрет торговли во время новостных и BTC-шоков.",
+        "Агент № 5 производит высокочастотную валидацию стакана цен и задержек: ветирует сделки, если спред превышает 0.40% или книга ордеров не содержит достаточной ликвидности для исполнения."
+      ],
+      "lastAliveAt": 1795888854909,
+      "currentPrice": 0.05162,
+      "highestPrice": 0.05196,
+      "lowestPrice": 0.05162,
+      "maxReachedUnleveragedPnl": 0.19282684149632842,
+      "slViolationSeconds": 0,
+      "maxReachedPnl": 0.2699575780948464,
+      "lastAiCheck": 1795888840811,
+      "aiAdvice": "Позиция LONG по BULLA/USDT находится в пределах нормального рыночного шума: отклонение цены от точки входа ($0.05186) составляет всего -0.37% (PnL -0.73% при плече 2x). Стоп-лосс ($0.051283) и тейк-профит ($0.052424) выставлены сбалансированно (риск/прибыль ~1:1), до инвалидации сценария еще значительный запас. Использование усреднения (DCA) при таком незначительном откате нецелесообразно. Удерживаем позицию без изменений, позволяя торговому плану отработать.",
       "userId": "polyakovats3110@gmail.com"
     }
   ],
@@ -22787,15 +23148,6 @@
   ],
   "agentExchangeLogs": [
     {
-      "id": "el_1792397782784_fdfl8",
-      "timestamp": 1792397782784,
-      "fromAgent": "RETROSPECTIVE",
-      "toAgent": "EXPERT",
-      "message": "Проведен аудит закрытых сделок.",
-      "details": "Винрейт стабилен, активирована защита от проскальзываний.",
-      "type": "info"
-    },
-    {
       "id": "el_1792397782785_d00bs",
       "timestamp": 1792397782785,
       "fromAgent": "ARCHIVIST",
@@ -23685,11 +24037,20 @@
       "message": "Ретроспективное совещание завершено",
       "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
       "type": "success"
+    },
+    {
+      "id": "el_1795888181341_3tpoy",
+      "timestamp": 1795888181341,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
     }
   ],
   "aiCommitteeHistory": [],
-  "stateRevision": 1295931,
-  "updatedAt": 1795700500181,
+  "stateRevision": 1295955,
+  "updatedAt": 1795888906806,
   "aiExpertTraderInstructionsHistory": [
     {
       "id": "inst_1792223010329_4wtk3",
@@ -23833,44 +24194,12 @@
     }
   ],
   "optimizerSummary": {
-    "timestamp": 1795699718421,
+    "timestamp": 1795888181344,
     "winRate": 0,
     "summary": "ИИ недоступен, ретроспектива пропущена",
     "expertModifications": ""
   },
   "aiPerformanceReports": [
-    {
-      "id": "rep_1792395029165_fgf1v",
-      "timestamp": 1792395029165,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 25,
-          "count": 4,
-          "profitCount": 1,
-          "totalPnl": -0.5738947236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.49875930521092,
-          "count": 403,
-          "profitCount": 135,
-          "totalPnl": -27.241774115400673
-        }
-      }
-    },
     {
       "id": "rep_1792395911887_ds8z5",
       "timestamp": 1792395911887,
@@ -25453,6 +25782,38 @@
           "count": 34,
           "profitCount": 13,
           "totalPnl": -0.3816827577813971
+        }
+      }
+    },
+    {
+      "id": "rep_1795888181344_s2zby",
+      "timestamp": 1795888181344,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 0,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 0,
+          "count": 1,
+          "profitCount": 0,
+          "totalPnl": -0.00784826136590173
+        },
+        "week": {
+          "winRate": 0,
+          "count": 2,
+          "profitCount": 0,
+          "totalPnl": -0.07849477299380925
+        },
+        "month": {
+          "winRate": 37.142857142857146,
+          "count": 35,
+          "profitCount": 13,
+          "totalPnl": -0.3895310191472988
         }
       }
     }
