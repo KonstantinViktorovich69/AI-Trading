@@ -1,0 +1,920 @@
+{
+  "generatedAt": "2026-12-01T17:10:12.852Z",
+  "endpointTested": "https://api-contract.weex.com/capi/v3/market/historyKlines",
+  "totalHttpRequests": 38,
+  "minIntervalBetweenRequestsMs": 1100,
+  "symbolFormatAccepted": "BTCUSDT",
+  "limitTests": {
+    "limit100": {
+      "status": 200,
+      "ok": true,
+      "barCount": 100,
+      "err": null
+    },
+    "limit200": {
+      "status": 400,
+      "ok": false,
+      "barCount": 0,
+      "err": "{\"code\":-1142,\"msg\":\"Parameter 'limit' is invalid.\"}"
+    },
+    "limit1000": {
+      "status": 400,
+      "ok": false,
+      "barCount": 0,
+      "err": "{\"code\":-1142,\"msg\":\"Parameter 'limit' is invalid.\"}"
+    }
+  },
+  "maxBarsPerRequest": 100,
+  "responseOrdering": "DESCENDING_NEWEST_FIRST",
+  "btcAncient2500dResponse": {
+    "status": 200,
+    "code": null,
+    "msg": null,
+    "rawBody": null,
+    "barCount": 0
+  },
+  "literal1170ErrorObserved": null,
+  "klinesVsHistoryKlinesComparison": {
+    "requestedWindowStartIso": "2026-11-01T17:00:00.000Z",
+    "requestedWindowEndIso": "2026-11-01T23:00:00.000Z",
+    "klinesEndpoint": {
+      "status": 200,
+      "barCount": 100,
+      "firstBarIso": "2026-12-01T16:45:00.000Z",
+      "lastBarIso": "2026-12-01T17:00:00.000Z"
+    },
+    "historyKlinesEndpoint": {
+      "status": 200,
+      "barCount": 25,
+      "firstBarIso": "2026-11-01T23:00:00.000Z",
+      "lastBarIso": "2026-11-01T17:00:00.000Z"
+    },
+    "klinesIgnoresStartEndTime": true
+  },
+  "depthByTimeframe": {
+    "BTCUSDT": {
+      "15m": {
+        "maxReachableDays": 1132,
+        "earliestObservedTs": 1698339600000,
+        "earliestObservedIso": "2023-10-26T17:00:00.000Z",
+        "literalErrorSample": null
+      },
+      "1m": {
+        "maxReachableDays": 997,
+        "earliestObservedTs": 1710003600000,
+        "earliestObservedIso": "2024-03-09T17:00:00.000Z",
+        "literalErrorSample": null
+      },
+      "1h": {
+        "maxReachableDays": 1993,
+        "earliestObservedTs": 1623949200000,
+        "earliestObservedIso": "2021-06-17T17:00:00.000Z",
+        "literalErrorSample": null
+      }
+    },
+    "ETHUSDT": {
+      "15m": {
+        "at90dOk": true,
+        "at90dBars": 25,
+        "at90dErr": null,
+        "at180dOk": true,
+        "at180dBars": 25,
+        "at180dErr": null
+      },
+      "1m": {
+        "at30dOk": true,
+        "at30dBars": 31,
+        "at30dErr": null,
+        "at90dOk": true,
+        "at90dBars": 31,
+        "at90dErr": null,
+        "at180dOk": true,
+        "at180dBars": 31,
+        "at180dErr": null
+      },
+      "1h": {
+        "at180dOk": true,
+        "at180dErr": null,
+        "at365dOk": true,
+        "at365dErr": null
+      }
+    }
+  },
+  "rateLimitObservation": {
+    "observedRateHeaders": [
+      "x-remaining-weight-10s",
+      "x-used-weight-10s"
+    ],
+    "headerSamples": {
+      "X-USED-WEIGHT-1M": null,
+      "X-REMAINING-WEIGHT-1M": null,
+      "X-MBX-USED-WEIGHT-1M": null,
+      "x-remaining-weight-10s": "479",
+      "x-used-weight-10s": "21"
+    },
+    "estimatedWeightPerHistoryKlinesCall": 7,
+    "estimated10sBudget": 500,
+    "http429ObservedDuringProbe": null,
+    "noteOn429AndWeight": "WEEX returns x-used-weight-10s and x-remaining-weight-10s (budget 500 per 10s, each historyKlines call consumes weight 7, klines consumes weight 3). HTTP 429 was not triggered at 1100ms pacing within <=40 requests. Backoff rule in fetchWeexHistory.ts enforces <=1 req/s and exponential backoff up to 5 minutes on HTTP 429 / -1003."
+  },
+  "calls": [
+    {
+      "seq": 1,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1795971600000,
+      "endTime": 1796144400000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 100,
+      "firstBarTs": 1796143500000,
+      "lastBarTs": 1796054400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "491",
+        "x-used-weight-10s": "9"
+      }
+    },
+    {
+      "seq": 2,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1795885200000,
+      "endTime": 1796144400000,
+      "limit": 200,
+      "status": 400,
+      "ok": false,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": -1142,
+      "errorMsg": "Parameter 'limit' is invalid.",
+      "rawErrorBody": "{\"code\":-1142,\"msg\":\"Parameter 'limit' is invalid.\"}",
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "484",
+        "x-used-weight-10s": "16"
+      }
+    },
+    {
+      "seq": 3,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1794934800000,
+      "endTime": 1796144400000,
+      "limit": 1000,
+      "status": 400,
+      "ok": false,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": -1142,
+      "errorMsg": "Parameter 'limit' is invalid.",
+      "rawErrorBody": "{\"code\":-1142,\"msg\":\"Parameter 'limit' is invalid.\"}",
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "476",
+        "x-used-weight-10s": "24"
+      }
+    },
+    {
+      "seq": 4,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1580144400000,
+      "endTime": 1580230800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "469",
+        "x-used-weight-10s": "31"
+      }
+    },
+    {
+      "seq": 5,
+      "endpoint": "/capi/v3/market/klines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1793552400000,
+      "endTime": 1793574000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 100,
+      "firstBarTs": 1796143500000,
+      "lastBarTs": 1796144400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "466",
+        "x-used-weight-10s": "34"
+      }
+    },
+    {
+      "seq": 6,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1793552400000,
+      "endTime": 1793574000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1793574000000,
+      "lastBarTs": 1793552400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "459",
+        "x-used-weight-10s": "41"
+      }
+    },
+    {
+      "seq": 7,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1709744400000,
+      "endTime": 1709766000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1709766000000,
+      "lastBarTs": 1709744400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "452",
+        "x-used-weight-10s": "48"
+      }
+    },
+    {
+      "seq": 8,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1666544400000,
+      "endTime": 1666566000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "444",
+        "x-used-weight-10s": "56"
+      }
+    },
+    {
+      "seq": 9,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1688144400000,
+      "endTime": 1688166000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "453",
+        "x-used-weight-10s": "47"
+      }
+    },
+    {
+      "seq": 10,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1698944400000,
+      "endTime": 1698966000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1698966000000,
+      "lastBarTs": 1698944400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "446",
+        "x-used-weight-10s": "54"
+      }
+    },
+    {
+      "seq": 11,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1693587600000,
+      "endTime": 1693609200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "439",
+        "x-used-weight-10s": "61"
+      }
+    },
+    {
+      "seq": 12,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1696266000000,
+      "endTime": 1696287600000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "433",
+        "x-used-weight-10s": "67"
+      }
+    },
+    {
+      "seq": 13,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1697648400000,
+      "endTime": 1697670000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "424",
+        "x-used-weight-10s": "76"
+      }
+    },
+    {
+      "seq": 14,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1698339600000,
+      "endTime": 1698361200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1698361200000,
+      "lastBarTs": 1698339600000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "417",
+        "x-used-weight-10s": "83"
+      }
+    },
+    {
+      "seq": 15,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "15m",
+      "startTime": 1697994000000,
+      "endTime": 1698015600000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 0,
+      "firstBarTs": null,
+      "lastBarTs": null,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "410",
+        "x-used-weight-10s": "90"
+      }
+    },
+    {
+      "seq": 16,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1752944400000,
+      "endTime": 1752946200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1752946200000,
+      "lastBarTs": 1752944400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "403",
+        "x-used-weight-10s": "97"
+      }
+    },
+    {
+      "seq": 17,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1731344400000,
+      "endTime": 1731346200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1731346200000,
+      "lastBarTs": 1731344400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "396",
+        "x-used-weight-10s": "104"
+      }
+    },
+    {
+      "seq": 18,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1720544400000,
+      "endTime": 1720546200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1720546200000,
+      "lastBarTs": 1720544400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "493",
+        "x-used-weight-10s": "7"
+      }
+    },
+    {
+      "seq": 19,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1715101200000,
+      "endTime": 1715103000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1715103000000,
+      "lastBarTs": 1715101200000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "486",
+        "x-used-weight-10s": "14"
+      }
+    },
+    {
+      "seq": 20,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1712422800000,
+      "endTime": 1712424600000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1712424600000,
+      "lastBarTs": 1712422800000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "440",
+        "x-used-weight-10s": "60"
+      }
+    },
+    {
+      "seq": 21,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1711040400000,
+      "endTime": 1711042200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1711042200000,
+      "lastBarTs": 1711040400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "433",
+        "x-used-weight-10s": "67"
+      }
+    },
+    {
+      "seq": 22,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1710349200000,
+      "endTime": 1710351000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1710351000000,
+      "lastBarTs": 1710349200000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "424",
+        "x-used-weight-10s": "76"
+      }
+    },
+    {
+      "seq": 23,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "startTime": 1710003600000,
+      "endTime": 1710005400000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1710005400000,
+      "lastBarTs": 1710003600000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "418",
+        "x-used-weight-10s": "82"
+      }
+    },
+    {
+      "seq": 24,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1709744400000,
+      "endTime": 1709830800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1709830800000,
+      "lastBarTs": 1709744400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "410",
+        "x-used-weight-10s": "90"
+      }
+    },
+    {
+      "seq": 25,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1666544400000,
+      "endTime": 1666630800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1666630800000,
+      "lastBarTs": 1666544400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "403",
+        "x-used-weight-10s": "97"
+      }
+    },
+    {
+      "seq": 26,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1644944400000,
+      "endTime": 1645030800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 26,
+      "firstBarTs": 1645030800000,
+      "lastBarTs": 1644944400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "396",
+        "x-used-weight-10s": "104"
+      }
+    },
+    {
+      "seq": 27,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1634144400000,
+      "endTime": 1634230800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1634230800000,
+      "lastBarTs": 1634144400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "494",
+        "x-used-weight-10s": "6"
+      }
+    },
+    {
+      "seq": 28,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1628701200000,
+      "endTime": 1628787600000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 26,
+      "firstBarTs": 1628787600000,
+      "lastBarTs": 1628701200000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "486",
+        "x-used-weight-10s": "14"
+      }
+    },
+    {
+      "seq": 29,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1626022800000,
+      "endTime": 1626109200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1626109200000,
+      "lastBarTs": 1626022800000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "479",
+        "x-used-weight-10s": "21"
+      }
+    },
+    {
+      "seq": 30,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1624640400000,
+      "endTime": 1624726800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1624726800000,
+      "lastBarTs": 1624640400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "472",
+        "x-used-weight-10s": "28"
+      }
+    },
+    {
+      "seq": 31,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "startTime": 1623949200000,
+      "endTime": 1624035600000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1624035600000,
+      "lastBarTs": 1623949200000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "425",
+        "x-used-weight-10s": "75"
+      }
+    },
+    {
+      "seq": 32,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "15m",
+      "startTime": 1788368400000,
+      "endTime": 1788390000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1788390000000,
+      "lastBarTs": 1788368400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "418",
+        "x-used-weight-10s": "82"
+      }
+    },
+    {
+      "seq": 33,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "15m",
+      "startTime": 1780592400000,
+      "endTime": 1780614000000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1780614000000,
+      "lastBarTs": 1780592400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "410",
+        "x-used-weight-10s": "90"
+      }
+    },
+    {
+      "seq": 34,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "1m",
+      "startTime": 1793552400000,
+      "endTime": 1793554200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1793554200000,
+      "lastBarTs": 1793552400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "403",
+        "x-used-weight-10s": "97"
+      }
+    },
+    {
+      "seq": 35,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "1m",
+      "startTime": 1788368400000,
+      "endTime": 1788370200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1788370200000,
+      "lastBarTs": 1788368400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "396",
+        "x-used-weight-10s": "104"
+      }
+    },
+    {
+      "seq": 36,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "1m",
+      "startTime": 1780592400000,
+      "endTime": 1780594200000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 31,
+      "firstBarTs": 1780594200000,
+      "lastBarTs": 1780592400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "494",
+        "x-used-weight-10s": "6"
+      }
+    },
+    {
+      "seq": 37,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "1h",
+      "startTime": 1780592400000,
+      "endTime": 1780678800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1780678800000,
+      "lastBarTs": 1780592400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "487",
+        "x-used-weight-10s": "13"
+      }
+    },
+    {
+      "seq": 38,
+      "endpoint": "/capi/v3/market/historyKlines",
+      "symbol": "ETHUSDT",
+      "interval": "1h",
+      "startTime": 1764608400000,
+      "endTime": 1764694800000,
+      "limit": 100,
+      "status": 200,
+      "ok": true,
+      "barCount": 25,
+      "firstBarTs": 1764694800000,
+      "lastBarTs": 1764608400000,
+      "errorCode": null,
+      "errorMsg": null,
+      "rawErrorBody": null,
+      "rateLimitHeaders": {
+        "x-remaining-weight-10s": "479",
+        "x-used-weight-10s": "21"
+      }
+    }
+  ]
+}

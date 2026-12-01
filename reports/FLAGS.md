@@ -126,4 +126,17 @@
 - До аудита Раунда 14 в `package.json` стояла `"@google/genai": "^3.3.0"`, тогда как `package-lock.json` содержал `"^1.29.0"`.
 - Выполнено `npm install --package-lock-only` — расхождение устранено (`0` несовпадений между `package.json` и `package-lock.json` по `dependencies` и `devDependencies`).
 
+---
+
+## 5. Предпосылки реального режима
+
+**Единственная поддерживаемая биржа: WEEX** (все не-WEEX адаптеры и сторонние зеркала удалены из боевого кода и скриптов исследования в Раунде 16; работает статический и runtime-тест `server/services/weexOnlyGuard.test.ts`).
+
+Для перехода к реальной торговле должны быть одновременно выполнены следующие проверяемые предпосылки:
+1. **Биржевой контур:** только **WEEX** USDT-M перпетуалы (`defaultType: 'swap'`), валидные API-ключи WEEX (`apiKey`, `secret`, `passphrase`).
+2. **Аппаратно-средовой рубильник:** переменная окружения `ENABLE_REAL_TRADING=true` (`server/routes/realTradeRoutes.ts:39,47,120`, `server.ts:360`). Без неё реальные ордера возвращают HTTP `403`.
+3. **Статистический допуск (`Evidence Gate`):** включённый `realTradingEvidenceGateEnabled: true` (`evidenceGateOverride: false`), `N >= 150` чистых форвард-сделок текущей логики выходов (`exitLogicVersion = 2`), календарный охват `>= 14` дней, нижняя граница 95% bootstrap-интервала среднего чистого результата `ci95.lo > 0` после издержек (`costModel v2`, 0.16%) и просадка `<= 15%`.
+4. **Охрана реального капитала (`RealRiskGuard`):** `realRiskGuardEnabled: true`, стартовый депозит `150 USDT`, максимальная просадка от HWM `3%` (`4.50 USDT` при `150 USDT`), риск на сделку `0.75%` equity без пола в `20 USDT`, свежесть баланса WEEX `<= 90с` (опрос с `force = true`), преордерный отказ `real_guard_exchange_min_exceeds_cap` при превышении биржевого `minNotional` над допустимым риском, авто-повтор постановки биржевого SL/TP при `FAILED_RETRY_NEEDED`.
+5. **Обязательная историческая проверка на данных WEEX (M2 v2):** завершение Фазы 2 расчётов на чистых исторических данных WEEX (`reports/EDGE_SEARCH_PREREG_V2.md`).
+
 

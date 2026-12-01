@@ -2,19 +2,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getExchangeLink, buildExchangeSymbolsMap, getTradingAdvice, syncGlobalTickers, type TickerSyncContext } from './tickerSyncService.ts';
 
 describe('tickerSyncService', () => {
-  it('getExchangeLink generates correct exchange URLs', () => {
-    expect(getExchangeLink('okx', 'SOL/USDT')).toBe('https://www.okx.com/trade-swap/SOL-USDT-SWAP');
+  it('getExchangeLink generates WEEX URLs and fallback URL', () => {
     expect(getExchangeLink('weex', 'PEPE/USDT')).toBe('https://www.weex.com/trade/1000PEPE_USDT');
     expect(getExchangeLink('weex', 'BTC/USDT')).toBe('https://www.weex.com/trade/BTC_USDT');
-    expect(getExchangeLink('bitget', 'XRP/USDT')).toBe('https://www.bitget.com/mix/usdt/XRPUSDT_UMCBL');
+    expect(getExchangeLink('unknown', 'SOL/USDT')).toBe('https://www.tradingview.com/symbols/SOLUSDT/');
   });
 
-  it('buildExchangeSymbolsMap builds correct mappings for pairs', () => {
+  it('buildExchangeSymbolsMap builds WEEX-only mappings for pairs', () => {
     const map = buildExchangeSymbolsMap(['BTC/USDT', 'ETH/USDT', 'DOGE/USDT']);
-    expect(map.kraken['BTC/USDT']).toBe('XBTUSDT');
-    expect(map.kraken['DOGE/USDT']).toBe('XDGUSDT');
-    expect(map.kucoin['ETH/USDT']).toBe('ETH-USDT');
+    expect(Object.keys(map)).toEqual(['weex']);
     expect(map.weex['BTC/USDT']).toBe('BTC_USDT');
+    expect(map.weex['ETH/USDT']).toBe('ETH_USDT');
+    expect(map.weex['DOGE/USDT']).toBe('DOGE_USDT');
   });
 
   it('getTradingAdvice returns correct advice based on signal and type', () => {

@@ -218,7 +218,7 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
         return res.status(400).json({ success: false, error: 'API биржи не настроено' });
       }
       const exchange = normalizeExchangeId(config.exchange);
-      const exClass = (ccxt as any)[exchange] as typeof ccxt.Exchange;
+      const exClass = (exchange === 'weex' ? ccxt.weex : undefined) as typeof ccxt.Exchange | undefined;
       if (!exClass) return res.status(400).json({ success: false, error: 'Invalid exchange' });
       
       const typesToCheck: string[] = ['swap', 'future', 'spot'];

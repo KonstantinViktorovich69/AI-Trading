@@ -4,7 +4,7 @@ export interface TickerSyncContext {
   getCcxtExchanges: () => Record<string, any>;
   getRestBlockedExchanges: () => Set<string>;
   getGlobalCcxtTickers: () => Record<string, Record<string, any>>;
-  getWsTickers: () => { Weex: Record<string, any> };
+  getWsTickers: () => { WEEX?: Record<string, any>; Weex?: Record<string, any> };
   getApiHealth: () => Record<string, { latency: number; status: 'online' | 'degraded' | 'offline'; lastCheck: number; lastSuccessfulSyncAt?: number }>;
   safeRedisSet?: (key: string, val: string, mode?: string, duration?: number) => void;
   updateSignalsCache: () => void;
@@ -27,7 +27,6 @@ export function getExchangeLink(exchange: string, symbol: string): string {
   const quote = (symbol || '').split(/[\/:-]/)[1]?.toUpperCase() || 'USDT';
   const clean = `${base}${quote}`;
   
-  if (normEx.includes('okx')) return `https://www.okx.com/trade-swap/${base}-${quote}-SWAP`;
   if (normEx.includes('weex')) {
     let weexBase = base;
     if (['PEPE', 'BONK', 'SHIB', 'FLOKI'].includes(base)) {
@@ -35,28 +34,18 @@ export function getExchangeLink(exchange: string, symbol: string): string {
     }
     return `https://www.weex.com/trade/${weexBase}_USDT`;
   }
-  if (normEx.includes('bitget')) return `https://www.bitget.com/mix/${quote.toLowerCase()}/${clean}_UMCBL`;
   return `https://www.tradingview.com/symbols/${clean}/`;
 }
 
 /**
- * Генерация карты символов для бирж
+ * Генерация карты символов для бирж (WEEX-only)
  */
 export function buildExchangeSymbolsMap(pairs: string[]): Record<string, Record<string, string>> {
   const map: Record<string, Record<string, string>> = {
-    kraken: {}, kucoin: {}, okx: {}, gateio: {}, htx: {}, bitget: {}, weex: {}
+    weex: {}
   };
 
   for (const pair of pairs) {
-    let krakenSymbol = pair.replace('/', '');
-    if (pair.startsWith('BTC/')) krakenSymbol = krakenSymbol.replace('BTC', 'XBT');
-    if (pair.startsWith('DOGE/')) krakenSymbol = krakenSymbol.replace('DOGE', 'XDG');
-    map.kraken[pair] = krakenSymbol;
-    map.kucoin[pair] = pair.replace('/', '-');
-    map.okx[pair] = pair.replace('/', '-');
-    map.gateio[pair] = pair.replace('/', '_');
-    map.htx[pair] = pair.replace('/', '').toLowerCase();
-    map.bitget[pair] = pair.replace('/', '');
     map.weex[pair] = pair.replace('/', '_');
   }
 
@@ -115,17 +104,15 @@ export async function syncGlobalTickers(ctx: TickerSyncContext, forceFullScan = 
           if (!ex) return;
           const startTime = Date.now();
           
-          if (['okx', 'gateio', 'weex'].includes(exName)) {
-            ex.options = ex.options || {};
-            ex.options['defaultType'] = 'swap';
-          }
+          ex.options = ex.options || {};
+          ex.options['defaultType'] = 'swap';
           
           let _tickers: any = {};
           try {
-            const fetchTimeout = exName === 'weex' ? 12000 : 10000;
+            const fetchTimeout = 12000;
             let success = false;
             let attempt = 0;
-            const maxAttempts = exName === 'weex' ? 2 : 1;
+            const maxAttempts = 2;
             
             while (!success && attempt < maxAttempts) {
               let timerId: NodeJS.Timeout | null = null;
@@ -133,7 +120,7 @@ export async function syncGlobalTickers(ctx: TickerSyncContext, forceFullScan = 
                 const timeoutPromise = new Promise((_, reject) => {
                   timerId = setTimeout(() => reject(new Error('timeout')), fetchTimeout);
                 });
-                const fetchPromise = exName === 'weex' ? (ctx.fetchWeexTickersDirect || fetchWeexTickersDirect)() : ex.fetchTickers();
+                const fetchPromise = (ctx.fetchWeexTickersDirect || fetchWeexTickersDirect)();
                 _tickers = await Promise.race([
                   fetchPromise,
                   timeoutPromise
@@ -143,7 +130,7 @@ export async function syncGlobalTickers(ctx: TickerSyncContext, forceFullScan = 
                 attempt++;
                 // Resilient recovery for WEEX: if we have cached tickers, seamlessly use them
                 const fallback = (globalThis as any).WEEX_CACHED_TICKERS || GLOBAL_CCXT_TICKERS[exName];
-                if (exName === 'weex' && fallback && Object.keys(fallback).length > 0) {
+                if (fallback && Object.keys(fallback).length > 0) {
                   _tickers = fallback;
                   success = true;
                   break;
@@ -163,21 +150,12 @@ export async function syncGlobalTickers(ctx: TickerSyncContext, forceFullScan = 
             const isTimeoutOrNetwork = errMsg.includes('timed out') || errMsg.includes('timeout') || errMsg.includes('ETIMEDOUT') || errMsg.includes('ENOTFOUND') || errMsg.includes('ECONNREFUSED') || errMsg.includes('NetworkError');
 
             const fallback = (globalThis as any).WEEX_CACHED_TICKERS || GLOBAL_CCXT_TICKERS[exName];
-            if (exName === 'weex' && fallback && Object.keys(fallback).length > 0) {
+            if (fallback && Object.keys(fallback).length > 0) {
               _tickers = fallback;
               apiHealth[exName] = { latency: 120, status: 'degraded', lastCheck: Date.now() };
             } else {
               if (isGeoBlocked || isTimeoutOrNetwork) {
-                if (exName.toLowerCase() !== 'weex') {
-                  restBlockedExchanges.add(exName.toLowerCase());
-                  if (isGeoBlocked) {
-                    console.warn(`[SCANNER] ${exName} REST API is blocked by CloudFront/geo-firewall (${errMsg.includes('451') || errMsg.includes('restricted') ? '451 Restricted Location' : '403 Forbidden'}). Added to REST blocklist.`);
-                  } else {
-                    console.warn(`[SCANNER] ${exName} REST API timed out or is unreachable. Added to REST blocklist.`);
-                  }
-                } else {
-                  console.warn(`[SCANNER] WEEX REST API returned error (${errMsg}). Retrying on next interval.`);
-                }
+                console.warn(`[SCANNER] WEEX REST API returned error (${errMsg}). Retrying on next interval.`);
               } else {
                 console.error(`[ERROR] Fetching tickers for ${exName}:`, errMsg);
               }

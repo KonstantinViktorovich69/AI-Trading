@@ -5,7 +5,7 @@ import { RSI } from 'technicalindicators';
 import ccxt, { Exchange } from 'ccxt';
 import { MarketDataHubService, ensureExchangeMarket } from '../services/marketDataHubService.ts';
 import { isWeexApiSupported } from '../data/defaultStrategyKnowledge.ts';
-import { DEFAULT_EXCHANGE } from '../services/activeExchange.ts';
+import { DEFAULT_EXCHANGE, normalizeExchangeId } from '../services/activeExchange.ts';
 import { evaluateStrategySignal } from '../services/strategyEngine.ts';
 import { getCostModel, roundTripCostPct } from '../services/costModel.ts';
 import { DEFAULT_AI_MODEL } from '../config/aiModels.ts';
@@ -739,7 +739,7 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
       for (const target of targets) {
         let symbol = String(target.symbol || '');
         if (!symbol) continue;
-        const exchangeName = (target.exchange || DEFAULT_EXCHANGE || 'weex').toLowerCase();
+        const exchangeName = normalizeExchangeId(target.exchange || DEFAULT_EXCHANGE);
         if (!symbol.includes('/')) symbol = symbol.replace(/USDT$/i, '/USDT');
         const cleanSym = symbol.replace(/[\/:]/g, '').toUpperCase();
         const baseSym = cleanSym.replace(/USDT$/, '');
@@ -755,14 +755,11 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
             ohlcv = cachedCandles;
           } else if (!offlineOnly) {
             if (!activeExchanges[exchangeName]) {
-              const exClass = (ccxt as any)[exchangeName];
-              if (exClass) {
-                activeExchanges[exchangeName] = new exClass({
-                  enableRateLimit: true,
-                  timeout: 8000,
-                  headers: exchangeName === 'weex' ? MarketDataHubService.WEEX_HEADERS : undefined
-                });
-              }
+              activeExchanges[exchangeName] = new ccxt.weex({
+                enableRateLimit: true,
+                timeout: 8000,
+                headers: MarketDataHubService.WEEX_HEADERS
+              });
             }
             const currentExchange = activeExchanges[exchangeName];
             if (currentExchange) {

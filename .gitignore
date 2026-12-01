@@ -25,7 +25,6 @@ data/learning-cells.json
 data/quant-model-v2.json
 data/backtest_cache/
 data/_persistence_probe_ignored.json
-data/trades-archive.jsonl
 data/known_good/
 data/recovered/
 data/_persistence_probe.json

@@ -88,6 +88,7 @@ import { buildEvidenceReport } from './server/services/evidenceReport.ts';
 import { getAllLearningCells } from './server/services/learningCellService.ts';
 import { startPersistenceProbeTimer } from './server/services/persistenceProbe.ts';
 import { RealRiskGuard } from './server/services/realRiskGuard.ts';
+import { normalizeExchangeId } from './server/services/activeExchange.ts';
 
 // Global error handlers with Sentry integration registered at the very start of lifecycle
 process.on('uncaughtException', (err) => {
@@ -474,7 +475,7 @@ interface UserApiKey {
   exchange: string;
   apiKey: string;
   secret: string;
-  password?: string; // For OKX, KuCoin, etc.
+  password?: string; // WEEX API Passphrase
 }
 let userApiKeys: UserApiKey[] = [];
 // CCXT instances for live trading
@@ -482,19 +483,16 @@ const liveExchanges: Record<string, Exchange> = {};
 
 function initLiveExchange(creds: UserApiKey) {
   try {
-    const exClass = (ccxt as any)[creds.exchange];
-    if (exClass) {
-      let defaultOptions = { defaultType: creds.exchange === 'weex' ? 'swap' : 'future' };
-      liveExchanges[creds.exchange] = new exClass({
-        apiKey: creds.apiKey,
-        secret: creds.secret,
-        password: creds.password,
-        enableRateLimit: true,
-        options: defaultOptions,
-        headers: creds.exchange === 'weex' ? WEEX_HEADERS : undefined
-      });
-    }
-  } catch (e) {
+    const exchangeName = normalizeExchangeId(creds.exchange);
+    liveExchanges[exchangeName] = new ccxt.weex({
+      apiKey: creds.apiKey,
+      secret: creds.secret,
+      password: creds.password,
+      enableRateLimit: true,
+      options: { defaultType: 'swap' },
+      headers: WEEX_HEADERS
+    });
+  } catch (e: any) {
     console.log(`Failed to init live exchange ${creds.exchange}:`, e.message || e);
   }
 }

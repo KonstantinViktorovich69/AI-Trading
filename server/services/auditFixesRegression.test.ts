@@ -155,7 +155,7 @@ describe('Audit Fixes Regression Suite (P0/P1/P2)', () => {
   });
 
   it('ExchangeWsManager processes WEEX V3 ticker frames and updates WEEX/Weex tickers + watchdog status', () => {
-    const wsTickers: any = { Kraken: {}, Kucoin: {}, Bitget: {}, Gateio: {}, OKX: {}, HTX: {}, WEEX: {}, Weex: {} };
+    const wsTickers: any = { WEEX: {}, Weex: {} };
     const globalCcxtTickers: any = { weex: {} };
     const candleCalls: any[] = [];
     let emitCalls = 0;

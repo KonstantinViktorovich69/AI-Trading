@@ -541,7 +541,7 @@ export function createSettingsRouter(ctx: SettingsRouterContext): Router {
       password = existingConfig.password;
     }
     try {
-      const exClass = (ccxt.pro as any)[exchange] || (ccxt as any)[exchange];
+      const exClass = (ccxt.pro as any)?.weex || ccxt.weex;
       if (!exClass) {
         return res.json({ success: false, error: 'Биржа не поддерживается' });
       }

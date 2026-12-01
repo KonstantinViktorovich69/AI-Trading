@@ -101,19 +101,12 @@ export class MarketDataHubService {
     this.exchangeSymbols = buildExchangeSymbolsMap(this.pairs);
 
     this.ccxtExchanges = {
-      okx: new ccxt.okx({ enableRateLimit: true }),
-      gateio: new ccxt.gate({ enableRateLimit: true }),
-      kucoin: new ccxt.kucoin({ enableRateLimit: true, timeout: 8000 }),
-      bitget: new ccxt.bitget({ enableRateLimit: true, timeout: 8000 }),
-      htx: new ccxt.htx({ enableRateLimit: true, timeout: 5000 }),
       // ЛЕГАСИ-ТАЙМАУТ: timeout: 15000 был слишком узким для 4400+ рынков (spot + contract) Weex; увеличен до 35000 для надежной инициализации
       weex: new ccxt.weex({ enableRateLimit: true, rateLimit: 100, timeout: 35000, headers: MarketDataHubService.WEEX_HEADERS })
     };
 
-    // Pre-seed swap contract markets for all exchanges immediately so all endpoints can be reached in 0-latency without loading 50,000+ markets
-    Object.values(this.ccxtExchanges).forEach((ex) => {
-      this.seedExchangeMarkets(ex, this.pairs);
-    });
+    // Pre-seed swap contract markets for WEEX immediately so endpoints can be reached in 0-latency
+    this.seedExchangeMarkets(this.ccxtExchanges.weex, this.pairs);
 
     // Deduplicate and protect weex.loadMarkets so concurrent callers never flood api-contract.weex.com
     let weexLoadMarketsPromise: Promise<any> | null = null;
@@ -254,16 +247,13 @@ export class MarketDataHubService {
     const loadExchangeWithRetry = async (ex: Exchange, maxRetries = 2) => {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
-          if (['okx', 'gateio', 'gate', 'weex'].includes(ex.id)) {
-            ex.options['defaultType'] = 'swap';
-          }
+          ex.options['defaultType'] = 'swap';
           await ex.loadMarkets();
           console.log(`[INIT] Loaded markets for ${ex.id}${attempt > 1 ? ` (attempt ${attempt})` : ''}`);
           return;
         } catch (e: any) {
           const errMsg = e.message || e.toString();
-          const isWeex = ex.id.toLowerCase() === 'weex';
-          if (isWeex && attempt < maxRetries) {
+          if (attempt < maxRetries) {
             console.log(`[INIT] Weex loadMarkets attempt ${attempt} delayed (${errMsg}). Retrying with 35s timeout in 2s...`);
             await new Promise(res => setTimeout(res, 2000));
             continue;
@@ -273,26 +263,17 @@ export class MarketDataHubService {
           const isTimeoutOrNetwork = errMsg.includes('timed out') || errMsg.includes('timeout') || errMsg.includes('ETIMEDOUT') || errMsg.includes('ENOTFOUND') || errMsg.includes('ECONNREFUSED') || errMsg.includes('NetworkError');
 
           if (isGeoBlocked || isTimeoutOrNetwork) {
-            if (!isWeex) {
-              this.restBlockedExchanges.add(ex.id.toLowerCase());
-              if (isGeoBlocked) {
-                console.warn(`[INIT] ${ex.id} is blocked by CloudFront/geo-firewall (${errMsg.includes('451') || errMsg.includes('restricted') ? '451 Restricted Location' : '403 Forbidden'}). Added to REST blocklist.`);
-              } else {
-                console.warn(`[INIT] ${ex.id} API unreachable / timed out during initialization. Added to REST blocklist.`);
+            // ЛЕГАСИ-ОБРАБОТКА WEEX: Не блокируем WEEX, активируем устойчивый fallback-каталог рынков для бесперебойного квант-скальпинга
+            if (!ex.markets || Object.keys(ex.markets).length === 0) {
+              ex.markets = {};
+              ex.symbols = [];
+              for (const p of this.pairs) {
+                const s = p.includes(':') ? p : `${p}:USDT`;
+                ex.markets[s] = { id: p.replace(/[\/:]/g, ''), symbol: s, base: p.split('/')[0], quote: 'USDT', swap: true, contract: true } as any;
+                ex.symbols.push(s);
               }
-            } else {
-              // ЛЕГАСИ-ОБРАБОТКА WEEX: Не блокируем WEEX, активируем устойчивый fallback-каталог рынков для бесперебойного квант-скальпинга
-              if (!ex.markets || Object.keys(ex.markets).length === 0) {
-                ex.markets = {};
-                ex.symbols = [];
-                for (const p of this.pairs) {
-                  const s = p.includes(':') ? p : `${p}:USDT`;
-                  ex.markets[s] = { id: p.replace(/[\/:]/g, ''), symbol: s, base: p.split('/')[0], quote: 'USDT', swap: true, contract: true } as any;
-                  ex.symbols.push(s);
-                }
-              }
-              console.log(`[INIT] Weex markets initialized in resilient mode (${errMsg}). Direct REST and WS ticker pipelines active.`);
             }
+            console.log(`[INIT] Weex markets initialized in resilient mode (${errMsg}). Direct REST and WS ticker pipelines active.`);
           } else {
             console.warn(`[INIT] Failed to load markets for ${ex.id}: ${errMsg}`);
           }
@@ -301,16 +282,9 @@ export class MarketDataHubService {
       }
     };
 
-    // Pre-seed all exchanges with default monitored pairs to guarantee 0-latency and lightweight memory footprint
-    Object.values(this.ccxtExchanges).forEach((ex) => {
-      this.seedExchangeMarkets(ex, this.pairs);
-    });
-
-    // Load full markets strictly for primary execution exchange (WEEX).
-    // Auxiliary exchanges remain active via the lightweight pre-seeded catalog, saving ~1.5GB RAM and preventing container OOM kills.
-    const coreExchanges = [this.ccxtExchanges.weex].filter(Boolean);
-    for (const ex of coreExchanges) {
-      await loadExchangeWithRetry(ex).catch(() => {});
+    if (this.ccxtExchanges.weex) {
+      this.seedExchangeMarkets(this.ccxtExchanges.weex, this.pairs);
+      await loadExchangeWithRetry(this.ccxtExchanges.weex).catch(() => {});
     }
   }
 

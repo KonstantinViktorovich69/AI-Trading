@@ -49,10 +49,10 @@ function redactSecrets(msg: string, creds: ExchangeCredentials): string {
   return result;
 }
 
-function defaultCreateClient(exchange: SupportedExchange, creds: ExchangeCredentials, opts?: { headers?: Record<string, string> }) {
-  const exClass = (ccxt.pro as any)[exchange] || (ccxt as any)[exchange];
+function defaultCreateClient(_exchange: SupportedExchange, creds: ExchangeCredentials, opts?: { headers?: Record<string, string> }) {
+  const exClass = (ccxt.pro as any)?.weex || ccxt.weex;
   if (!exClass) {
-    throw new Error(`Биржа не поддерживается: ${exchange}`);
+    throw new Error('Биржа не поддерживается: weex');
   }
   return new exClass({
     apiKey: creds.apiKey,

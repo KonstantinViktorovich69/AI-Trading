@@ -3,6 +3,7 @@ import type { Request, Response, Router } from 'express';
 import { formatPricePrecision } from '../utils/pricePrecision.ts';
 import { calculateSMA, calculateEMA, calculateRSI } from '../quant.ts';
 import { cleanSymbol as normalizeCleanSymbol, findTickerInMap } from '../utils/symbolUtils.ts';
+import { normalizeExchangeId } from '../services/activeExchange.ts';
 
 export interface MarketRouterContext {
   getSignalsCache: () => any;
@@ -274,17 +275,19 @@ export function createMarketRouter(ctx: MarketRouterContext): Router {
       return res.status(400).json({ success: false, error: 'Symbol is required' });
     }
     const globalSettings = ctx.getGlobalSettings();
-    let exName = (exchange as string)?.toLowerCase() || 'weex';
-    if (exName === 'real') {
-      const config = globalSettings.exchangeApiConfig;
-      exName = (config && config.isEnabled && config.exchange) ? config.exchange.toLowerCase() : 'weex';
+    const rawExchange = typeof exchange === 'string' ? exchange.trim().toLowerCase() : '';
+    if (rawExchange && rawExchange !== 'weex' && rawExchange !== 'real') {
+      return res.status(404).json({ success: false, error: `Exchange ${rawExchange} not found` });
     }
+    const exName = rawExchange === 'real'
+      ? normalizeExchangeId(globalSettings?.exchangeApiConfig?.exchange)
+      : normalizeExchangeId(rawExchange || 'weex');
     const timeframe = (tf as string) || '15m';
 
     const ccxtExchanges = ctx.getCcxtExchanges();
-    const ex = ccxtExchanges[exName];
+    const ex = exName === 'weex' ? ccxtExchanges?.weex : undefined;
     if (!ex) {
-      return res.status(404).json({ success: false, error: `Exchange ${exName} not found` });
+      return res.status(404).json({ success: false, error: `Exchange ${rawExchange || exName} not found` });
     }
 
     try {
@@ -380,13 +383,15 @@ export function createMarketRouter(ctx: MarketRouterContext): Router {
       return res.status(400).json({ success: false, error: 'Symbol is required' });
     }
     const globalSettings = ctx.getGlobalSettings();
-    let exName = (exchange as string)?.toLowerCase() || 'weex';
-    if (exName === 'real') {
-      const config = globalSettings.exchangeApiConfig;
-      exName = (config && config.isEnabled && config.exchange) ? config.exchange.toLowerCase() : 'weex';
+    const rawExchange = typeof exchange === 'string' ? exchange.trim().toLowerCase() : '';
+    if (rawExchange && rawExchange !== 'weex' && rawExchange !== 'real') {
+      return res.status(404).json({ success: false, error: 'Ticker not found' });
     }
+    const exName = rawExchange === 'real'
+      ? normalizeExchangeId(globalSettings?.exchangeApiConfig?.exchange)
+      : normalizeExchangeId(rawExchange || 'weex');
     const GLOBAL_CCXT_TICKERS = ctx.getGlobalCcxtTickers();
-    if (GLOBAL_CCXT_TICKERS[exName]) {
+    if (exName === 'weex' && GLOBAL_CCXT_TICKERS['weex']) {
       const searchSym = (symbol as string).toUpperCase();
       const ccxtSymbol = Object.keys(GLOBAL_CCXT_TICKERS[exName]).find(s => {
         const normalized = s.replace('/', '').replace(/:.*$/, '');

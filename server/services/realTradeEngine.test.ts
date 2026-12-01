@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import ccxt from 'ccxt';
 import {
   executeLimitOrderWithTimeout,
@@ -273,7 +273,7 @@ describe('executeSingleAccountOpen and executeRealOpenOnExchange with OTE', () =
     getGlobalSettings: () => ({
       exchangeApiConfig: {
         name: 'PrimaryAcc',
-        exchange: 'mockex',
+        exchange: 'weex',
         apiKey: 'key123',
         apiSecret: 'sec123',
         isEnabled: true
@@ -300,22 +300,28 @@ describe('executeSingleAccountOpen and executeRealOpenOnExchange with OTE', () =
     cancelOrder: vi.fn()
   };
 
+  const originalCcxtWeex = (ccxt as any).weex;
+
   beforeEach(() => {
     resetCcxtClientPool();
     vi.clearAllMocks();
     delete process.env.OFFLINE_MODE;
     delete process.env.TEST_MODE;
 
-    (ccxt as any)['mockex'] = class {
+    (ccxt as any).weex = class {
       constructor() {
         return mockClientInstance;
       }
     };
   });
 
+  afterAll(() => {
+    (ccxt as any).weex = originalCcxtWeex;
+  });
+
   const accountConfig = {
     name: 'PrimaryAcc',
-    exchange: 'mockex',
+    exchange: 'weex',
     apiKey: 'key123',
     apiSecret: 'sec123',
     isEnabled: true

@@ -998,7 +998,7 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                  {['weex', 'okx', 'kucoin', 'bitget'].includes(exchangeConfig.exchange) && (
+                  {exchangeConfig.exchange === 'weex' && (
                     <div>
                       <label className="block text-xs text-zinc-400 mb-1">Passphrase (Пароль API)</label>
                       <div className="relative">
@@ -1162,7 +1162,7 @@ export default function App() {
                           />
                         </div>
 
-                        {['weex', 'okx', 'kucoin', 'bitget'].includes(acc.exchange) && (
+                        {acc.exchange === 'weex' && (
                           <input
                             type="password"
                             value={acc.password || ''}

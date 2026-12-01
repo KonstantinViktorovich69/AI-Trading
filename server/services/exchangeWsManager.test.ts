@@ -14,7 +14,7 @@ import { ExchangeWsManager } from './exchangeWsManager.ts';
  */
 
 function createHarness() {
-  const wsTickers: any = { Kraken: {}, Kucoin: {}, Bitget: {}, Gateio: {}, OKX: {}, HTX: {}, WEEX: {}, Weex: {} };
+  const wsTickers: any = { WEEX: {}, Weex: {} };
   const globalCcxtTickers: any = { weex: { 'BTC/USDT': { symbol: 'BTC/USDT', last: 63680.0, percentage: -6.31 } } };
   const candleCalls: any[] = [];
   let emitCalls = 0;

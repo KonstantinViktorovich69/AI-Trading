@@ -1,6 +1,7 @@
 import ccxt from 'ccxt';
 import { logStructured } from '../utils/logger.ts';
 import { DEFAULT_OTE_TIMEOUT_MS, hasOteEntryTimedOut } from './oteEntryCalculator.ts';
+import { normalizeExchangeId } from './activeExchange.ts';
 
 export interface ExchangeApiConfig {
   id?: string;
@@ -76,24 +77,23 @@ export function getCcxtClient(
     return null;
   }
   if (!config || !config.apiKey) return null;
-  const exchange = (config.exchange || '').toLowerCase();
+  const exchange = normalizeExchangeId(config.exchange);
   const cleanPassword = config.password || config.passphrase;
   const secret = config.apiSecret || config.secretKey || '';
   const key = `${exchange}:${config.apiKey}:${secret ? secret.slice(-6) : ''}:${cleanPassword ? cleanPassword.slice(-4) : ''}`;
   if (ccxtClientPool[key]) {
     return ccxtClientPool[key];
   }
-  const exClass = (ccxt as any)[exchange] as typeof ccxt.Exchange;
+  const exClass = ccxt.weex as typeof ccxt.Exchange;
   if (!exClass) return null;
 
   ccxtClientConstructionCount++;
-  const defaultOptions = { defaultType: exchange === 'weex' ? 'swap' : 'future' };
   const clientOptions: any = {
     apiKey: config.apiKey,
     secret: secret,
     enableRateLimit: true,
-    options: defaultOptions,
-    headers: exchange === 'weex' ? WEEX_HEADERS : undefined
+    options: { defaultType: 'swap' },
+    headers: WEEX_HEADERS
   };
   if (cleanPassword) {
     clientOptions.password = cleanPassword;
@@ -327,7 +327,7 @@ export async function cancelAllOrdersAndTriggers(
         ).catch(() => {});
       }
 
-      const needsTriggerCleanup = isWeex || client.id === 'okx' || client.id === 'bingx' || force;
+      const needsTriggerCleanup = isWeex || force;
       if (needsTriggerCleanup) {
         const triggerParamsList = [
           { trigger: true },

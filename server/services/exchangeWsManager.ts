@@ -12,13 +12,7 @@ export interface ExchangeWsManagerContext {
   getPairs: () => string[];
   getExchangeSymbols: () => Record<string, Record<string, string>>;
   getWsTickers: () => {
-    Kraken: Record<string, any>;
-    Kucoin: Record<string, any>;
-    Bitget: Record<string, any>;
-    Gateio: Record<string, any>;
-    OKX: Record<string, any>;
-    HTX: Record<string, any>;
-    WEEX: Record<string, any>;
+    WEEX?: Record<string, any>;
     Weex?: Record<string, any>;
   };
   getGlobalCcxtTickers: () => Record<string, Record<string, any>>;

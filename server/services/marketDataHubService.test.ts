@@ -22,8 +22,9 @@ describe('MarketDataHubService', () => {
 
     const hub = new MarketDataHubService(mockDeps);
     expect(hub.getPairs().length).toBeGreaterThan(10);
-    expect(hub.getCcxtExchanges().weex).toBeDefined();
-    expect(hub.getExchangeInstance('okx')).toBeDefined();
+    expect(Object.keys(hub.getCcxtExchanges())).toEqual(['weex']);
+    expect(hub.getExchangeInstance('weex')).toBeDefined();
+    expect(hub.getExchangeInstance('okx')).toBeNull();
 
     // Test findTickerInMap variations
     const tickers = {

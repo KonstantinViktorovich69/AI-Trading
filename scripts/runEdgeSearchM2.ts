@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import ccxt from 'ccxt';
+import zlib from 'zlib';
+import crypto from 'crypto';
 import { bootstrapExpectancyCI95 } from '../server/services/learningCells.ts';
 import {
   calculateStructuralStopLoss,
@@ -10,8 +11,7 @@ import {
 } from '../server/services/structuralExitLevels.ts';
 import { evaluateExitPolicy } from '../server/services/exitPolicy.ts';
 import { buildExitPolicyConfig } from '../server/services/virtualTradeEngine.ts';
-import { isTraditionalEquitySymbol } from '../server/services/marketSignalScanner.ts';
-import { fetchWeexTickersDirect } from '../server/services/directExchangeFetchers.ts';
+import { FIXED_20_COINS, type WeexHistoryManifest } from './fetchWeexHistory.ts';
 
 type Bar = [number, number, number, number, number, number]; // [ts, o, h, l, c, v]
 
@@ -39,30 +39,21 @@ interface SimulatedTrade {
   exitTime: number;
   side: 'LONG' | 'SHORT';
   grossReturnPct: number; // unleveraged % price move * weighted close fraction
+  ambiguousBarHit: boolean;
   resolvedBy1m: boolean;
   exitReason: string;
 }
 
-const CACHE_DIR = path.resolve(process.cwd(), 'data', 'backtest_cache');
-const REPORT_JSON_PATH = path.resolve(process.cwd(), 'reports', 'edge_search_m2_results.json');
-const PREREG_MD_PATH = path.resolve(process.cwd(), 'reports', 'EDGE_SEARCH_PREREG.md');
+const WEEX_HISTORY_DIR = path.resolve(process.cwd(), 'data', 'weex_history');
+const MANIFEST_PATH = path.join(WEEX_HISTORY_DIR, 'manifest.json');
+const PREREG_V2_MD_PATH = path.resolve(process.cwd(), 'reports', 'EDGE_SEARCH_PREREG_V2.md');
+const REPORT_V2_JSON_PATH = path.resolve(process.cwd(), 'reports', 'edge_search_m2_v2_results.json');
 
-const FIXED_20_COINS = [
-  'BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB', 'ADA', 'AVAX', 'LINK', 'LTC',
-  'BCH', 'DOT', 'UNI', 'NEAR', 'APT', 'ARB', 'OP', 'SUI', 'ATOM', 'ETC'
-];
-
-const DAYS_HISTORY = 180;
 const MS_15M = 15 * 60 * 1000;
-const MS_1M = 60 * 1000;
 const LEVERAGE_LIVE = 2;
 const FIXED_SL_PCT = 0.015;
 const FIXED_TP_PCT = 0.025;
 const MAX_HOLD_BARS_FIXED = 192; // 48h
-
-function ensureDir(dir: string) {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-}
 
 function seededRng(seed: number): () => number {
   let s = seed >>> 0;
@@ -72,172 +63,99 @@ function seededRng(seed: number): () => number {
   };
 }
 
-function baseCoin(symbol: string): string {
-  return String(symbol || '')
-    .replace(/\/USDT:USDT$/i, '')
-    .replace(/\/USDT$/i, '')
-    .replace(/^cmt_/i, '')
-    .replace(/usdt$/i, '')
-    .toUpperCase();
+function hashStringSeed(key: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
 }
 
-async function fetchWeexTopCoins(limit = 30): Promise<string[]> {
-  try {
-    const direct = await fetchWeexTickersDirect();
-    let tickers: Record<string, any> = direct && Object.keys(direct).length > 0 ? direct : {};
-    if (Object.keys(tickers).length === 0) {
-      const weex = new ccxt.weex({ enableRateLimit: true, timeout: 15000, options: { defaultType: 'swap' } });
-      await weex.loadMarkets();
-      tickers = await (weex as any).fetchTickers();
-    }
-    const rows = Object.entries(tickers)
-      .filter(([sym]) => !isTraditionalEquitySymbol(sym))
-      .map(([sym, t]: [string, any]) => ({
-        coin: baseCoin(sym),
-        vol: Number(t?.quoteVolume || 0)
-      }))
-      .filter((r) => r.coin && Number.isFinite(r.vol) && r.vol > 0 && !['USDC', 'FDUSD', 'USDE', 'DAI', 'TEST'].includes(r.coin));
-    rows.sort((a, b) => b.vol - a.vol);
-    const unique: string[] = [];
-    for (const r of rows) {
-      if (!unique.includes(r.coin)) unique.push(r.coin);
-      if (unique.length >= limit) break;
-    }
-    return unique.length > 0 ? unique : [...FIXED_20_COINS];
-  } catch (err: any) {
-    console.warn('[M2] Failed to load live WEEX tickers, falling back to Fixed-20:', err?.message || err);
-    return [...FIXED_20_COINS];
-  }
+function sha256Hex16(filePath: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').slice(0, 16);
 }
 
-async function fetchPaginatedOhlcv(
-  ex: any,
-  symbol: string,
-  timeframe: '15m' | '1m',
-  sinceMs: number,
-  endMs: number,
-  perPage: number
-): Promise<Bar[]> {
-  const stepMs = timeframe === '15m' ? MS_15M : MS_1M;
-  const all: Bar[] = [];
-  let cursor = sinceMs;
-  let guard = 0;
-  while (cursor < endMs && guard < 40) {
-    guard++;
-    const batch = await ex.fetchOHLCV(symbol, timeframe, cursor, perPage);
-    if (!Array.isArray(batch) || batch.length === 0) break;
-    for (const row of batch) {
-      const ts = Number(row[0]);
-      if (ts >= sinceMs && ts <= endMs) {
-        all.push([ts, Number(row[1]), Number(row[2]), Number(row[3]), Number(row[4]), Number(row[5] || 0)]);
-      }
-    }
-    const lastTs = Number(batch[batch.length - 1][0]);
-    if (lastTs <= cursor || batch.length < Math.min(200, perPage)) {
-      if (lastTs >= endMs - stepMs * 2) break;
-      cursor = Math.max(cursor + stepMs, lastTs + stepMs);
-      if (batch.length < 200) break;
-    } else {
-      cursor = lastTs + stepMs;
-    }
-  }
-  const dedup = new Map<number, Bar>();
-  for (const b of all) dedup.set(b[0], b);
-  return [...dedup.values()].sort((a, b) => a[0] - b[0]);
+function sha256Full(filePath: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-async function load180d15mForCoins(
-  coins: string[],
-  startMs: number,
-  endMs: number,
-  bin: any,
-  byb: any
-): Promise<Map<string, { source: string; symbol: string; bars: Bar[] }>> {
-  ensureDir(CACHE_DIR);
-  await Promise.all([bin.loadMarkets().catch(() => null), byb.loadMarkets().catch(() => null)]);
-  const out = new Map<string, { source: string; symbol: string; bars: Bar[] }>();
-
-  const queue = [...coins];
-  const workers = Array.from({ length: 4 }, async () => {
-    while (queue.length > 0) {
-      const coin = queue.shift()!;
-      const cacheFile = path.join(CACHE_DIR, `${coin}_15m_${DAYS_HISTORY}d.json`);
-      if (fs.existsSync(cacheFile)) {
-        try {
-          const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-          if (Array.isArray(cached.bars) && cached.bars.length >= 1000) {
-            out.set(coin, cached);
-            continue;
-          }
-        } catch {}
-      }
-
-      const candidateSyms = [`${coin}/USDT:USDT`, `1000${coin}/USDT:USDT`];
-      let loaded: { source: string; symbol: string; bars: Bar[] } | null = null;
-      for (const [srcName, ex, perPage] of [
-        ['binanceusdm', bin, 1500],
-        ['bybit', byb, 1000]
-      ] as const) {
-        if (loaded) break;
-        const mSym = candidateSyms.find((s) => Boolean(ex.markets?.[s]));
-        if (!mSym) continue;
-        try {
-          const bars = await fetchPaginatedOhlcv(ex, mSym, '15m', startMs, endMs, perPage);
-          if (bars.length >= 2000) {
-            loaded = { source: srcName, symbol: mSym, bars };
-          }
-        } catch {}
-      }
-      if (loaded) {
-        fs.writeFileSync(cacheFile, JSON.stringify(loaded));
-        out.set(coin, loaded);
-      }
-    }
-  });
-  await Promise.all(workers);
-  return out;
+function verifyPreregHashes(): {
+  ok: boolean;
+  checked: Array<{ file: string; expected: string; actual: string; match: boolean }>;
+} {
+  if (!fs.existsSync(PREREG_V2_MD_PATH)) {
+    throw new Error(`Missing preregistration file: ${PREREG_V2_MD_PATH}`);
+  }
+  const md = fs.readFileSync(PREREG_V2_MD_PATH, 'utf8');
+  const rowRegex = /^\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{16})`\s*\|/gim;
+  const checked: Array<{ file: string; expected: string; actual: string; match: boolean }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = rowRegex.exec(md)) !== null) {
+    const relFile = m[1].trim();
+    const expected = m[2].trim().toLowerCase();
+    const absPath = path.resolve(process.cwd(), relFile);
+    const actual = fs.existsSync(absPath) ? sha256Hex16(absPath) : 'MISSING';
+    checked.push({ file: relFile, expected, actual, match: actual === expected });
+  }
+  const ok = checked.length >= 10 && checked.every((c) => c.match);
+  return { ok, checked };
 }
 
-const chunk1mCache = new Map<string, Bar[]>();
-let live1mNetFetches = 0;
-const MAX_LIVE_1M_NET_FETCHES = 60;
-async function get1mBarsForWindow(
-  coin: string,
-  meta: { source: string; symbol: string },
-  barStartMs: number,
-  bin: any,
-  byb: any
-): Promise<Bar[]> {
-  const bucketMs = 600 * MS_1M; // 10h blocks cached in memory & disk
-  const bucketStart = Math.floor(barStartMs / bucketMs) * bucketMs;
-  const key = `${coin}_${bucketStart}`;
-  if (chunk1mCache.has(key)) return chunk1mCache.get(key)!;
-  const cachePath = path.join(CACHE_DIR, 'm1', `${key}.json`);
-  if (fs.existsSync(cachePath)) {
-    try {
-      const bars = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-      chunk1mCache.set(key, bars);
-      return bars;
-    } catch {}
+function parseCsvGzBars(filePath: string): Bar[] {
+  const raw = zlib.gunzipSync(fs.readFileSync(filePath)).toString('utf8');
+  const lines = raw.split(/\r?\n/);
+  const bars: Bar[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const parts = line.split(',');
+    if (parts.length < 6) continue;
+    const ts = Number(parts[0]);
+    const o = Number(parts[1]);
+    const h = Number(parts[2]);
+    const l = Number(parts[3]);
+    const c = Number(parts[4]);
+    const v = Number(parts[5]);
+    if (Number.isFinite(ts) && o > 0 && h > 0 && l > 0 && c > 0) {
+      bars.push([ts, o, h, l, c, Number.isFinite(v) ? v : 0]);
+    }
   }
-  if (live1mNetFetches >= MAX_LIVE_1M_NET_FETCHES) {
-    return [];
+  return bars.sort((a, b) => a[0] - b[0]);
+}
+
+function loadWeexHistoryFromManifest(): {
+  manifest: WeexHistoryManifest;
+  coinData: Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean }>;
+  local1mByCoin: Map<string, Bar[]>;
+} {
+  if (!fs.existsSync(MANIFEST_PATH)) {
+    throw new Error(`WEEX manifest missing at ${MANIFEST_PATH}. Run scripts/fetchWeexHistory.ts first.`);
   }
-  live1mNetFetches++;
-  const ex = meta.source === 'bybit' ? byb : bin;
-  try {
-    const raw = await ex.fetchOHLCV(meta.symbol, '1m', bucketStart, 600);
-    const bars: Bar[] = Array.isArray(raw)
-      ? raw.map((r: any) => [Number(r[0]), Number(r[1]), Number(r[2]), Number(r[3]), Number(r[4]), Number(r[5] || 0)])
-      : [];
-    ensureDir(path.join(CACHE_DIR, 'm1'));
-    fs.writeFileSync(cachePath, JSON.stringify(bars));
-    chunk1mCache.set(key, bars);
-    return bars;
-  } catch {
-    chunk1mCache.set(key, []);
-    return [];
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as WeexHistoryManifest;
+  if (manifest.source !== 'weex') {
+    throw new Error(`Manifest source must be 'weex', got '${manifest.source}'`);
   }
+
+  const coinData = new Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean }>();
+  const local1mByCoin = new Map<string, Bar[]>();
+
+  for (const [coin, entry] of Object.entries(manifest.coins || {})) {
+    const filePath = path.join(WEEX_HISTORY_DIR, entry.file);
+    if (!fs.existsSync(filePath)) continue;
+    const actualSha = sha256Full(filePath);
+    const shaOk = actualSha === entry.sha256;
+    const bars = parseCsvGzBars(filePath);
+    if (bars.length > 0) {
+      coinData.set(coin, { source: 'weex', symbol: entry.weexSymbol, bars, shaOk });
+    }
+    const local1mPath = path.join(WEEX_HISTORY_DIR, `${coin}_1m.csv.gz`);
+    if (fs.existsSync(local1mPath)) {
+      local1mByCoin.set(coin, parseCsvGzBars(local1mPath));
+    }
+  }
+
+  return { manifest, coinData, local1mByCoin };
 }
 
 // Indicator helpers (causal: strictly using data <= index i)
@@ -304,9 +222,7 @@ function computeAtrAdxSeries(bars: Bar[], period = 14): { atr: number[]; adx: nu
       trSum += tr;
       pdmSum += pdm;
       mdmSum += mdm;
-      if (i === period) {
-        atr[i] = trSum / period;
-      }
+      if (i === period) atr[i] = trSum / period;
     } else {
       trSum = trSum - trSum / period + tr;
       pdmSum = pdmSum - pdmSum / period + pdm;
@@ -348,13 +264,10 @@ function resampleBars(bars15m: Bar[], bucketMs: number): { tfBars: Bar[]; lastCo
       cur[4] = b[4];
       cur[5] += b[5];
     }
-    // Strict causality: at close of 15m bar i, ONLY fully closed higher-TF bars strictly before curBucket are known
-    // unless i is the exact closing bar of curBucket!
     const nextIsNewBucket = i + 1 >= bars15m.length || Math.floor(bars15m[i + 1][0] / bucketMs) * bucketMs !== curBucket;
     mapIdx[i] = nextIsNewBucket ? tfBars.length : tfBars.length - 1;
   }
   if (cur) tfBars.push(cur);
-  // Adjust last index cleanly inside bounds
   for (let i = 0; i < bars15m.length; i++) {
     if (mapIdx[i] >= tfBars.length) mapIdx[i] = tfBars.length - 1;
   }
@@ -401,7 +314,6 @@ function buildCoinFeatures(bars15m: Bar[]): CoinFeatureSeries {
 }
 
 function generateCandidatesForCoin(
-  coin: string,
   f: CoinFeatureSeries,
   startIdx: number,
   endIdx: number
@@ -424,7 +336,6 @@ function generateCandidatesForCoin(
     if (!Number.isFinite(ema200) || ema200 <= 0) continue;
     const trend4h: 'UP' | 'DOWN' = f.bars4h[idx4h][4] >= ema200 ? 'UP' : 'DOWN';
 
-    // Structural context strictly from past bars <= i
     let localLow5m = Infinity;
     let localHigh5m = -Infinity;
     for (let k = Math.max(0, i - 19); k <= i; k++) {
@@ -463,26 +374,22 @@ function generateCandidatesForCoin(
       });
     };
 
-    // H_A: RSI reversals vs 4h EMA200 regime filter
     if (rsi15 <= 30 && canFire('H_A1', i)) pushCand('H_A1', 'H_A', 'LONG');
     else if (rsi15 >= 70 && canFire('H_A1', i)) pushCand('H_A1', 'H_A', 'SHORT');
 
     const sideHa2: 'LONG' | 'SHORT' | null =
-      rsi15 <= 30 && trend4h === 'UP' ? 'LONG' : (rsi15 >= 70 && trend4h === 'DOWN' ? 'SHORT' : null);
+      rsi15 <= 30 && trend4h === 'UP' ? 'LONG' : rsi15 >= 70 && trend4h === 'DOWN' ? 'SHORT' : null;
     if (sideHa2 && canFire('H_A2', i)) {
       pushCand('H_A2', 'H_A', sideHa2);
       if (adx15 >= 20 && volSpike >= 1.5 && canFire('H_A3', i)) pushCand('H_A3', 'H_A', sideHa2);
-      // H_D Limit pullbacks on H_A2 signals
       if (canFire('H_D1', i)) pushCand('H_D1', 'H_D', sideHa2, 0.25);
       if (canFire('H_D2', i)) pushCand('H_D2', 'H_D', sideHa2, 0.50);
-      // H_E Cost-cover filters (k * 0.16%) using ATR(14)/price * 2x expected swing ratio
       const expectedMovePct = (atr / close) * 100 * 1.5;
       if (expectedMovePct >= 3 * 0.16 && canFire('H_E1', i)) pushCand('H_E1', 'H_E', sideHa2);
       if (expectedMovePct >= 5 * 0.16 && canFire('H_E2', i)) pushCand('H_E2', 'H_E', sideHa2);
       if (expectedMovePct >= 8 * 0.16 && canFire('H_E3', i)) pushCand('H_E3', 'H_E', sideHa2);
     }
 
-    // H_B: Donchian breakout + 4h EMA200 trend + ATR stop
     let high20 = -Infinity, low20 = Infinity;
     for (let k = i - 20; k < i; k++) {
       if (f.bars15m[k][2] > high20) high20 = f.bars15m[k][2];
@@ -501,7 +408,6 @@ function generateCandidatesForCoin(
       else if (close < low48 && trend4h === 'DOWN' && canFire('H_B2', i)) pushCand('H_B2', 'H_B', 'SHORT');
     }
 
-    // 1h bar close detection
     const is1hClose = f.map1h[i] !== f.map1h[i - 1];
     if (is1hClose && idx1h >= 21) {
       let h1_20 = -Infinity, l1_20 = Infinity;
@@ -513,7 +419,6 @@ function generateCandidatesForCoin(
       if (c1h > h1_20 && trend4h === 'UP' && canFire('H_B3', i)) pushCand('H_B3', 'H_B', 'LONG');
       else if (c1h < l1_20 && trend4h === 'DOWN' && canFire('H_B3', i)) pushCand('H_B3', 'H_B', 'SHORT');
 
-      // H_C1: Rare 1h wick rejection >= 50% + RSI extreme + close relative to EMA21_1h
       const b1 = f.bars1h[idx1h];
       const range1 = b1[2] - b1[3];
       const ema21 = f.ema21_1h[idx1h];
@@ -529,7 +434,6 @@ function generateCandidatesForCoin(
       }
     }
 
-    // H_C2: 4h pullback to EMA50_4h in direction of EMA200_4h
     const is4hClose = f.map4h[i] !== f.map4h[i - 1];
     if (is4hClose && idx4h >= 201) {
       const b4 = f.bars4h[idx4h];
@@ -543,7 +447,6 @@ function generateCandidatesForCoin(
       }
     }
 
-    // H_BWR_LONG: Bottom Wick Retest (LONG) explicit row
     const range15 = bar[2] - bar[3];
     if (range15 > 0) {
       const lowerWick15 = Math.min(bar[1], bar[4]) - bar[3];
@@ -567,21 +470,18 @@ function generateCandidatesForCoin(
   return out;
 }
 
-async function simulateCandidate(
+function simulateCandidate(
   coin: string,
-  meta: { source: string; symbol: string },
   bars: Bar[],
+  local1mBars: Bar[] | undefined,
   c: SignalCandidate,
   geometry: 'fixed' | 'live_c997fd6',
-  bin: any,
-  byb: any,
   enable1mCheck = true
-): Promise<{ trade: SimulatedTrade | null; filled: boolean }> {
+): { trade: SimulatedTrade | null; filled: boolean } {
   let fillBarIdx = c.barIndex + 1;
   let fillPrice = bars[fillBarIdx]?.[1] || c.entryPrice;
   if (fillBarIdx >= bars.length - 1) return { trade: null, filled: false };
 
-  // Handle limit entry waitlist (H_D)
   if (typeof c.limitPullbackPct === 'number' && c.limitPullbackPct > 0) {
     const limitTarget = c.side === 'LONG'
       ? c.entryPrice * (1 - c.limitPullbackPct / 100)
@@ -657,6 +557,7 @@ async function simulateCandidate(
   let remainingFrac = 1.0;
   let realizedGrossMovePct = 0;
   let resolvedBy1m = false;
+  let ambiguousBarHit = false;
   const maxEndIdx = Math.min(bars.length - 1, fillBarIdx + (geometry === 'fixed' ? MAX_HOLD_BARS_FIXED : 96));
   let activeSl = sl;
 
@@ -670,10 +571,11 @@ async function simulateCandidate(
       const slHit = c.side === 'LONG' ? bLow <= activeSl : bHigh >= activeSl;
       const tpHit = c.side === 'LONG' ? bHigh >= tp : bLow <= tp;
       if (slHit && tpHit) {
+        ambiguousBarHit = true;
+        // Conservative SL-first unless local WEEX 1m history resolves order
         let slFirst = true;
-        if (enable1mCheck) {
-          const m1Bars = await get1mBarsForWindow(coin, meta, bTs, bin, byb);
-          const window1m = m1Bars.filter((m) => m[0] >= bTs && m[0] < bTs + MS_15M);
+        if (enable1mCheck && local1mBars && local1mBars.length > 0) {
+          const window1m = local1mBars.filter((m) => m[0] >= bTs && m[0] < bTs + MS_15M);
           if (window1m.length > 0) {
             resolvedBy1m = true;
             for (const m of window1m) {
@@ -696,6 +598,7 @@ async function simulateCandidate(
             exitTime: bTs + MS_15M,
             side: c.side,
             grossReturnPct: movePct,
+            ambiguousBarHit,
             resolvedBy1m,
             exitReason: slFirst ? 'STOP_LOSS_AMBIG' : 'TAKE_PROFIT_AMBIG'
           }
@@ -705,32 +608,34 @@ async function simulateCandidate(
         const movePct = (c.side === 'LONG' ? (activeSl - fillPrice) / fillPrice : (fillPrice - activeSl) / fillPrice) * 100;
         return {
           filled: true,
-          trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: movePct, resolvedBy1m, exitReason: 'STOP_LOSS' }
+          trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: movePct, ambiguousBarHit, resolvedBy1m, exitReason: 'STOP_LOSS' }
         };
       }
       if (tpHit) {
         const movePct = (c.side === 'LONG' ? (tp - fillPrice) / fillPrice : (fillPrice - tp) / fillPrice) * 100;
         return {
           filled: true,
-          trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: movePct, resolvedBy1m, exitReason: 'TAKE_PROFIT' }
+          trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: movePct, ambiguousBarHit, resolvedBy1m, exitReason: 'TAKE_PROFIT' }
         };
       }
       continue;
     }
 
-    // geometry === 'live_c997fd6' using real evaluateExitPolicy!
     const favorableEx = c.side === 'LONG' ? bHigh : bLow;
     const adverseEx = c.side === 'LONG' ? bLow : bHigh;
     const slHitInBar = c.side === 'LONG' ? bLow <= activeSl : bHigh >= activeSl;
     const tpHitInBar = c.side === 'LONG' ? bHigh >= tp : bLow <= tp;
 
+    // Conservative SL-first sequence [bOpen, adverseEx, favorableEx, bClose] when no local WEEX 1m bars exist
     let priceSeq: number[] = [bOpen, adverseEx, favorableEx, bClose];
-    if (slHitInBar && tpHitInBar && enable1mCheck) {
-      const m1Bars = await get1mBarsForWindow(coin, meta, bTs, bin, byb);
-      const w1m = m1Bars.filter((m) => m[0] >= bTs && m[0] < bTs + MS_15M);
-      if (w1m.length > 0) {
-        resolvedBy1m = true;
-        priceSeq = w1m.map((m) => (c.side === 'LONG' ? m[3] : m[2]));
+    if (slHitInBar && tpHitInBar) {
+      ambiguousBarHit = true;
+      if (enable1mCheck && local1mBars && local1mBars.length > 0) {
+        const w1m = local1mBars.filter((m) => m[0] >= bTs && m[0] < bTs + MS_15M);
+        if (w1m.length > 0) {
+          resolvedBy1m = true;
+          priceSeq = w1m.map((m) => (c.side === 'LONG' ? m[3] : m[2]));
+        }
       }
     }
 
@@ -776,28 +681,71 @@ async function simulateCandidate(
         if (remainingFrac <= 0.01) {
           return {
             filled: true,
-            trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: realizedGrossMovePct, resolvedBy1m, exitReason: dec.reasonCode }
+            trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: realizedGrossMovePct, ambiguousBarHit, resolvedBy1m, exitReason: dec.reasonCode }
           };
         }
       } else if (dec.kind === 'FULL_CLOSE' || dec.kind === 'EMERGENCY_FULL_CLOSE') {
-        const closePx = dec.reasonCode === 'STOP_LOSS' ? activeSl : (dec.reasonCode === 'TAKE_PROFIT' && px === favorableEx ? tp : px);
+        const closePx = dec.reasonCode === 'STOP_LOSS' ? activeSl : dec.reasonCode === 'TAKE_PROFIT' && px === favorableEx ? tp : px;
         const mv = (c.side === 'LONG' ? (closePx - fillPrice) / fillPrice : (fillPrice - closePx) / fillPrice) * 100;
         realizedGrossMovePct += remainingFrac * mv;
         return {
           filled: true,
-          trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: realizedGrossMovePct, resolvedBy1m, exitReason: dec.reasonCode }
+          trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bTs + MS_15M, side: c.side, grossReturnPct: realizedGrossMovePct, ambiguousBarHit, resolvedBy1m, exitReason: dec.reasonCode }
         };
       }
     }
   }
 
-  // Horizon timeout close
   const lastClose = bars[maxEndIdx][4];
   const mv = (c.side === 'LONG' ? (lastClose - fillPrice) / fillPrice : (fillPrice - lastClose) / fillPrice) * 100;
   realizedGrossMovePct += remainingFrac * mv;
   return {
     filled: true,
-    trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bars[maxEndIdx][0] + MS_15M, side: c.side, grossReturnPct: realizedGrossMovePct, resolvedBy1m, exitReason: 'TIME_HORIZON' }
+    trade: { variantId: c.variantId, symbol: coin, entryTime, exitTime: bars[maxEndIdx][0] + MS_15M, side: c.side, grossReturnPct: realizedGrossMovePct, ambiguousBarHit, resolvedBy1m, exitReason: 'TIME_HORIZON' }
+  };
+}
+
+/**
+ * Criterion 1b: Calendar-day UTC cluster bootstrap (2000 deterministic iterations),
+ * resampling calendar days with replacement and weighting by daily trade count.
+ */
+export function calendarDayClusterBootstrapCI95(
+  trades: Array<{ entryTime: number; netReturnPct: number }>,
+  seedKey: string,
+  iterations = 2000
+): { lo: number; hi: number; days: number } {
+  if (trades.length === 0) return { lo: 0, hi: 0, days: 0 };
+  const byDay = new Map<string, { count: number; sumNet: number }>();
+  for (const t of trades) {
+    const dayKey = new Date(t.entryTime).toISOString().slice(0, 10);
+    const cur = byDay.get(dayKey) || { count: 0, sumNet: 0 };
+    cur.count += 1;
+    cur.sumNet += t.netReturnPct;
+    byDay.set(dayKey, cur);
+  }
+  const dayBuckets = Array.from(byDay.values());
+  const D = dayBuckets.length;
+  if (D === 0) return { lo: 0, hi: 0, days: 0 };
+
+  const rng = seededRng(hashStringSeed(seedKey));
+  const bootMeans: number[] = [];
+  for (let b = 0; b < iterations; b++) {
+    let totalSum = 0;
+    let totalCount = 0;
+    for (let d = 0; d < D; d++) {
+      const picked = dayBuckets[Math.floor(rng() * D)];
+      totalSum += picked.sumNet;
+      totalCount += picked.count;
+    }
+    bootMeans.push(totalCount > 0 ? totalSum / totalCount : 0);
+  }
+  bootMeans.sort((a, b) => a - b);
+  const loIdx = Math.max(0, Math.floor(0.025 * bootMeans.length));
+  const hiIdx = Math.min(bootMeans.length - 1, Math.floor(0.975 * bootMeans.length));
+  return {
+    lo: Number(bootMeans[loIdx].toFixed(4)),
+    hi: Number(bootMeans[hiIdx].toFixed(4)),
+    days: D
   };
 }
 
@@ -837,30 +785,68 @@ function oneSidedPValueFromBootstrap(returns: number[], seedKey: string): { mean
 }
 
 async function main() {
+  const isDryCheck = process.argv.includes('--dry-check');
   const startWall = Date.now();
-  const endMs = Math.floor(Date.now() / MS_15M) * MS_15M;
-  const startMs = endMs - DAYS_HISTORY * 24 * 60 * 60 * 1000;
 
-  const bin = new (ccxt as any).binanceusdm({ enableRateLimit: true, timeout: 15000 });
-  const byb = new ccxt.bybit({ enableRateLimit: true, timeout: 15000 });
+  const hashCheck = verifyPreregHashes();
+  const { manifest, coinData, local1mByCoin } = loadWeexHistoryFromManifest();
+  const allCoins = Array.from(coinData.keys());
+  const fixed20Loaded = FIXED_20_COINS.filter((c) => coinData.has(c));
+  const top30Loaded = (manifest.top30Selected || []).filter((c) => coinData.has(c));
 
-  console.log('[M2] Fetching WEEX swap tickers for Top-30 universe...');
-  const weexTop30 = await fetchWeexTopCoins(30);
-  const allCoins = Array.from(new Set([...FIXED_20_COINS, ...weexTop30]));
-  console.log(`[M2] Downloading/loading 180d 15m cache for ${allCoins.length} unique coins...`);
-  const coinData = await load180d15mForCoins(allCoins, startMs, endMs, bin, byb);
-  console.log(`[M2] Loaded 180d 15m data for ${coinData.size}/${allCoins.length} coins.`);
+  if (isDryCheck) {
+    let totalBars = 0;
+    let totalMissing = 0;
+    let totalGaps = 0;
+    let shaMismatches = 0;
+    for (const [coin, data] of coinData.entries()) {
+      totalBars += data.bars.length;
+      if (!data.shaOk) shaMismatches++;
+      const entry = manifest.coins[coin];
+      if (entry) {
+        totalMissing += entry.missingBars || 0;
+        totalGaps += entry.gaps?.length || 0;
+      }
+    }
+    const report = {
+      mode: 'DRY_CHECK_ONLY',
+      source: manifest.source,
+      windowDays: manifest.windowDays,
+      windowStartIso: manifest.windowStartIso,
+      windowEndIso: manifest.windowEndIso,
+      preregHashesOk: hashCheck.ok,
+      preregHashesChecked: hashCheck.checked.length,
+      preregHashMismatches: hashCheck.checked.filter((c) => !c.match),
+      manifestCoinsCount: Object.keys(manifest.coins || {}).length,
+      loadedCoinsCount: coinData.size,
+      fixed20LoadedCount: fixed20Loaded.length,
+      top30LoadedCount: top30Loaded.length,
+      totalBarsLoaded: totalBars,
+      totalMissingBarsReported: totalMissing,
+      totalGapSegmentsReported: totalGaps,
+      gzSha256Mismatches: shaMismatches,
+      local1mCoinsCount: local1mByCoin.size,
+      ambiguous15mBarPolicy: manifest.ambiguous15mBarPolicy
+    };
+    console.log('[M2 V2 DRY-CHECK]', JSON.stringify(report, null, 2));
+    if (!hashCheck.ok || shaMismatches > 0 || coinData.size === 0) {
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+
+  if (!hashCheck.ok) {
+    throw new Error(`Preregistration SHA-256 mismatch detected: ${JSON.stringify(hashCheck.checked.filter((c) => !c.match))}`);
+  }
 
   const featuresMap = new Map<string, CoinFeatureSeries>();
   for (const [coin, data] of coinData.entries()) {
     featuresMap.set(coin, buildCoinFeatures(data.bars));
   }
 
-  const fixed20Loaded = FIXED_20_COINS.filter((c) => featuresMap.has(c));
-  const top30Loaded = weexTop30.filter((c) => featuresMap.has(c));
-
-  const splitTs = startMs + Math.floor((endMs - startMs) * 0.60); // 60% IS / 40% OOS
-  const oosSpan = endMs - splitTs;
+  const startMs = manifest.windowStartTs;
+  const endMs = manifest.windowEndTs;
+  const splitTs = startMs + Math.floor((endMs - startMs) * 0.60);
   const rollingBounds = [
     [startMs + Math.floor((endMs - startMs) * 0.25), startMs + Math.floor((endMs - startMs) * 0.50)],
     [startMs + Math.floor((endMs - startMs) * 0.50), startMs + Math.floor((endMs - startMs) * 0.75)],
@@ -869,7 +855,7 @@ async function main() {
 
   const coinCandidates = new Map<string, SignalCandidate[]>();
   for (const [coin, feat] of featuresMap.entries()) {
-    coinCandidates.set(coin, generateCandidatesForCoin(coin, feat, 850, feat.bars15m.length));
+    coinCandidates.set(coin, generateCandidatesForCoin(feat, 850, feat.bars15m.length));
   }
 
   const variants = [
@@ -881,7 +867,6 @@ async function main() {
     'H_BWR_LONG'
   ];
 
-  // Simulate volatility-matched random entry baseline per geometry (200 Monte Carlo resamples from OOS random entries)
   const randomP95: Record<string, number> = {};
   for (const geometry of ['fixed', 'live_c997fd6'] as const) {
     for (const [uName, uCoins] of [['Fixed-20', fixed20Loaded], ['WEEX-Top30', top30Loaded]] as const) {
@@ -901,7 +886,7 @@ async function main() {
             sl = Math.min(sl, feat.bars1h[k][3]);
           }
           const side: 'LONG' | 'SHORT' = rng() < 0.5 ? 'LONG' : 'SHORT';
-          const res = await simulateCandidate(coin, meta, feat.bars15m, {
+          const res = simulateCandidate(coin, meta.bars, local1mByCoin.get(coin), {
             variantId: 'RAND',
             family: 'RAND',
             barIndex: idx,
@@ -915,15 +900,15 @@ async function main() {
             atr: feat.atr15m[idx] || feat.bars15m[idx][4] * 0.01,
             volatilityPct: 3.0,
             isCounterTrend: true
-          }, geometry, bin, byb, false);
+          }, geometry, false);
           if (res.trade) randPool.push(res.trade.grossReturnPct - 0.16);
         }
       }
       const mcMeans: number[] = [];
       for (let m = 0; m < 200; m++) {
         let sum = 0;
-        const drawN = Math.min(120, Math.max(30, randPool.length));
-        for (let k = 0; k < drawN; k++) sum += randPool[Math.floor(rng() * randPool.length)];
+        const drawN = Math.min(120, Math.max(30, randPool.length || 30));
+        for (let k = 0; k < drawN; k++) sum += randPool[Math.floor(rng() * Math.max(1, randPool.length))] || 0;
         mcMeans.push(sum / drawN);
       }
       mcMeans.sort((a, b) => a - b);
@@ -931,32 +916,33 @@ async function main() {
     }
   }
 
-  console.log('[M2] Random p95 baselines @0.16%:', randomP95);
-
   const rawRows: any[] = [];
+  let totalAmbiguousBars = 0;
   let total1mResolved = 0;
+  let totalSimulatedTrades = 0;
 
   for (const geometry of ['fixed', 'live_c997fd6'] as const) {
-    // Pre-simulate all candidates across all loaded coins once per geometry
     const simByVariantAndCoin = new Map<string, { trades: SimulatedTrade[]; triggeredCount: number; filledCount: number; marketAllOos: number[] }>();
     for (const v of variants) simByVariantAndCoin.set(v, { trades: [], triggeredCount: 0, filledCount: 0, marketAllOos: [] });
 
     for (const coin of allCoins) {
       const meta = coinData.get(coin);
       if (!meta) continue;
+      const l1m = local1mByCoin.get(coin);
       const cands = coinCandidates.get(coin) || [];
       for (const c of cands) {
         const bucket = simByVariantAndCoin.get(c.variantId)!;
         bucket.triggeredCount++;
-        const sim = await simulateCandidate(coin, meta, meta.bars, c, geometry, bin, byb, true);
+        const sim = simulateCandidate(coin, meta.bars, l1m, c, geometry, true);
         if (sim.filled && sim.trade) {
           bucket.filledCount++;
           bucket.trades.push(sim.trade);
+          totalSimulatedTrades++;
+          if (sim.trade.ambiguousBarHit) totalAmbiguousBars++;
           if (sim.trade.resolvedBy1m) total1mResolved++;
         }
-        // For H_D limit variants, also measure counterfactual market execution on same triggers for selection bias calculation
         if (c.family === 'H_D' && c.entryTime >= splitTs) {
-          const mktSim = await simulateCandidate(coin, meta, meta.bars, { ...c, limitPullbackPct: undefined }, geometry, bin, byb, false);
+          const mktSim = simulateCandidate(coin, meta.bars, l1m, { ...c, limitPullbackPct: undefined }, geometry, false);
           if (mktSim.trade) bucket.marketAllOos.push(mktSim.trade.grossReturnPct - 0.16);
         }
       }
@@ -980,6 +966,17 @@ async function main() {
         const s20 = oneSidedPValueFromBootstrap(r20Oos, `${v}|${geometry}|${uName}|OOS20`);
         const s30 = oneSidedPValueFromBootstrap(r30Oos, `${v}|${geometry}|${uName}|OOS30`);
 
+        const dayCi16 = calendarDayClusterBootstrapCI95(
+          oosTrades.map((t) => ({ entryTime: t.entryTime, netReturnPct: t.grossReturnPct - 0.16 })),
+          `${v}|${geometry}|${uName}|DAY16`,
+          2000
+        );
+        const dayCi20 = calendarDayClusterBootstrapCI95(
+          oosTrades.map((t) => ({ entryTime: t.entryTime, netReturnPct: t.grossReturnPct - 0.20 })),
+          `${v}|${geometry}|${uName}|DAY20`,
+          2000
+        );
+
         const splitsPos = rollingBounds.filter(([a, b]) => {
           const sub = trades.filter((t) => t.entryTime >= a && t.entryTime < b).map((t) => t.grossReturnPct - 0.16);
           return sub.length >= 10 && (sub.reduce((x, y) => x + y, 0) / sub.length) > 0;
@@ -998,8 +995,10 @@ async function main() {
           isMean16: s16Is.mean,
           oosMean16: s16.mean,
           oosCi16: s16.ci95,
+          oosDayCi16: dayCi16,
           oosMean20: s20.mean,
           oosCi20: s20.ci95,
+          oosDayCi20: dayCi20,
           oosMean30: s30.mean,
           winRate16Oos,
           pVal16: s16.pValue,
@@ -1014,7 +1013,6 @@ async function main() {
     }
   }
 
-  // Compute BH FDR across ALL evaluated rows simultaneously
   const qValues = benjaminiHochberg(rawRows.map((r) => r.pVal16));
   const rowByKey = new Map<string, any>();
   rawRows.forEach((r, idx) => {
@@ -1022,73 +1020,50 @@ async function main() {
     rowByKey.set(`${r.variantId}|${r.geometry}|${r.universe}`, r);
   });
 
-  // Evaluate strict 6 pass criteria per row (without altering thresholds!)
   for (const r of rawRows) {
     const peerUniverse = r.universe === 'Fixed-20' ? 'WEEX-Top30' : 'Fixed-20';
     const peer = rowByKey.get(`${r.variantId}|${r.geometry}|${peerUniverse}`);
     const c1 = r.oosMean16 > 0 && r.oosCi16.lo > 0 && r.oosMean20 > 0 && r.oosCi20.lo > 0;
+    const c1b = r.oosDayCi16.lo > 0 && r.oosDayCi20.lo > 0;
     const c2 = r.bhQ <= 0.10;
     const c3 = r.oosMean16 > r.baselineP95;
     const c4 = r.splitsPos === 3 && Boolean(peer && peer.oosMean16 > 0);
     const c5 = r.nOOS >= 100;
-    r.criteria = { c1_ciPos: c1, c2_fdr: c2, c3_vsRandom: c3, c4_splitsAndUniverse: c4, c5_sampleN100: c5 };
-    r.passedAllM2 = c1 && c2 && c3 && c4 && c5;
+    r.criteria = { c1_ciPos: c1, c1b_dayClusterCiPos: c1b, c2_fdr: c2, c3_vsRandom: c3, c4_splitsAndUniverse: c4, c5_sampleN100: c5 };
+    r.passedAllM2 = c1 && c1b && c2 && c3 && c4 && c5;
   }
 
   const passedCount = rawRows.filter((r) => r.passedAllM2).length;
   const elapsedSec = ((Date.now() - startWall) / 1000).toFixed(1);
+  const ambiguousRatio = totalSimulatedTrades > 0 ? Number(((totalAmbiguousBars / totalSimulatedTrades) * 100).toFixed(2)) : 0;
 
   const summary = {
+    version: 'v2-weex-only',
     generatedAt: new Date().toISOString(),
     elapsedSec: Number(elapsedSec),
-    windowDays: DAYS_HISTORY,
-    startIso: new Date(startMs).toISOString(),
+    windowDays: manifest.windowDays,
+    startIso: manifest.windowStartIso,
     splitIso: new Date(splitTs).toISOString(),
-    endIso: new Date(endMs).toISOString(),
+    endIso: manifest.windowEndIso,
     fixed20Loaded,
     top30Loaded,
     totalCombinationsTested: rawRows.length,
+    totalSimulatedTrades,
+    totalAmbiguous15mBars: totalAmbiguousBars,
+    ambiguous15mBarsPct: ambiguousRatio,
     total1mAmbiguousBarsResolved: total1mResolved,
     randomP95Baselines: randomP95,
     passedAllCriteriaCount: passedCount,
     rows: rawRows
   };
 
-  fs.writeFileSync(REPORT_JSON_PATH, JSON.stringify(summary, null, 2));
-
-  // Append empirical results section cleanly to pre-registered EDGE_SEARCH_PREREG.md WITHOUT changing Section 0-4
-  const marker = '\n---\n\n## 5. Фактические результаты исторического прогона M2';
-  const prevMd = fs.readFileSync(PREREG_MD_PATH, 'utf8');
-  const baseMd = prevMd.includes(marker) ? prevMd.split(marker)[0] : prevMd;
-
-  const tableLines = rawRows.map((r) => {
-    const ci16 = `[${r.oosCi16.lo.toFixed(3)}, ${r.oosCi16.hi.toFixed(3)}]`;
-    const ci20 = `[${r.oosCi20.lo.toFixed(3)}, ${r.oosCi20.hi.toFixed(3)}]`;
-    const fillCol = r.variantId.startsWith('H_D')
-      ? `${r.fillRatePct}% (Δ=${r.selectionBiasDelta ?? 'n/a'})`
-      : '100%';
-    return `| \`${r.variantId}\` | \`${r.geometry}\` | ${r.universe} | ${r.nIS} / **${r.nOOS}** | ${r.isMean16.toFixed(3)}% | **${r.oosMean16.toFixed(3)}%** ${ci16} | ${r.oosMean20.toFixed(3)}% ${ci20} | ${r.oosMean30.toFixed(3)}% | ${r.winRate16Oos}% | ${r.bhQ.toFixed(4)} | ${r.baselineP95.toFixed(3)}% | ${r.splitsPos}/3 | ${fillCol} | ${r.passedAllM2 ? 'PASS' : 'FAIL'} |`;
-  });
-
-  const appendBlock = `${marker}
-
-Дата фактического запуска: ${summary.generatedAt} (длительность расчёта: ${elapsedSec}с)  
-Окно истории: \`${summary.startIso}\` -> \`${summary.endIso}\` (разделение IS/OOS 60/40: \`${summary.splitIso}\`).  
-Загружены свечи 180д 15m: \`Fixed-20\` = **${fixed20Loaded.length}/20** монет; \`WEEX-Top30\` = **${top30Loaded.length}/30** монет. Разрешено двусмысленных 15m-баров через \`1m\`: **${total1mResolved}**.  
-Всего проверено комбинаций: **${rawRows.length}**; **прошли все 6 критериев M2: ${passedCount} / ${rawRows.length}**.
-
-> **Честный вердикт:** ${passedCount > 0 ? `Найдены ${passedCount} комбинаций, прошедших критерии M2 (требуют форвард-валидации N >= 150).` : '**НИ ОДИН** из протестированных вариантов не прошёл одновременно все 6 жёстких пререгистрированных критериев M2. Критерии прохождения после просмотра результатов не менялись.'}
-
-| Вариант | Геометрия | Вселенная | N (IS / OOS) | IS @0.16% | OOS @0.16% [95% CI] | OOS @0.20% [95% CI] | OOS @0.30% | WR OOS | BH FDR q | Rand p95 | Срезы | Fill / Bias | Итог M2 |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-${tableLines.join('\n')}
-`;
-
-  fs.writeFileSync(PREREG_MD_PATH, baseMd + appendBlock);
-  console.log(`[M2 DONE] Evaluated ${rawRows.length} rows in ${elapsedSec}s. Passed: ${passedCount}. Saved JSON & Markdown.`);
+  fs.writeFileSync(REPORT_V2_JSON_PATH, JSON.stringify(summary, null, 2));
+  console.log(`[M2 V2 DONE] rows=${rawRows.length}, passed=${passedCount}, ambiguous=${totalAmbiguousBars}/${totalSimulatedTrades} (${ambiguousRatio}%), elapsed=${elapsedSec}s`);
 }
 
-main().catch((err) => {
-  console.error('[M2 FATAL]', err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+  main().catch((err) => {
+    console.error('[M2 V2 FATAL]', err);
+    process.exit(1);
+  });
+}

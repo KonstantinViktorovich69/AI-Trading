@@ -23,17 +23,13 @@ export function createTelegramBotService(ctx: TelegramBotServiceContext) {
 
     if (config && config.isEnabled && config.apiKey) {
       try {
-        const exClass = (ccxt as any)[config.exchange] as typeof ccxt.Exchange;
-        if (exClass) {
-          const client = ctx.getCcxtClient(config);
-          if (client) {
-            const defaultOptions = { defaultType: config.exchange === 'weex' ? 'swap' : 'future' };
-            const balance = await ctx.fetchCachedRealBalance(client, defaultOptions.defaultType, false, 'fetchBalance for stats text').catch(() => null);
-            if (balance && balance.USDT) {
-              realBalanceUsdt = balance.USDT.total || balance.USDT.free || 0;
-            } else {
-              realBalanceError = 'Ошибка получения';
-            }
+        const client = ctx.getCcxtClient(config);
+        if (client) {
+          const balance = await ctx.fetchCachedRealBalance(client, 'swap', false, 'fetchBalance for stats text').catch(() => null);
+          if (balance && balance.USDT) {
+            realBalanceUsdt = balance.USDT.total || balance.USDT.free || 0;
+          } else {
+            realBalanceError = 'Ошибка получения';
           }
         }
       } catch (e: any) {
@@ -68,23 +64,22 @@ export function createTelegramBotService(ctx: TelegramBotServiceContext) {
       return `❌ <b>РЕАЛЬНЫЙ БАЛАНС</b>\n\nAPI Ключи биржи не подключены в терминале. Перейдите во вкладку 'Настройки' на веб-панели и введите API ключи.`;
     }
     try {
-      const exClass = (ccxt as any)[config.exchange] as typeof ccxt.Exchange;
+      const exClass = ccxt.weex as typeof ccxt.Exchange;
       if (exClass) {
-        const defaultOptions = { defaultType: config.exchange === 'weex' ? 'swap' : 'future' };
         const client = new exClass({
           apiKey: config.apiKey,
           secret: config.apiSecret,
           password: config.password,
           enableRateLimit: true,
-          options: defaultOptions,
-          headers: config.exchange === 'weex' ? ctx.WEEX_HEADERS : undefined
+          options: { defaultType: 'swap' },
+          headers: ctx.WEEX_HEADERS
         });
-        const balance = await client.fetchBalance({ type: defaultOptions.defaultType }).catch(() => null);
+        const balance = await client.fetchBalance({ type: 'swap' }).catch(() => null);
         if (balance && balance.USDT) {
           const total = balance.USDT.total !== undefined ? balance.USDT.total : 0;
           const free = balance.USDT.free !== undefined ? balance.USDT.free : 0;
           const used = total - free;
-          return `🟢 <b>БАЛАНС НА РЕАЛЬНОЙ БИРЖЕ (${config.exchange.toUpperCase()})</b>\n\n` +
+          return `🟢 <b>БАЛАНС НА РЕАЛЬНОЙ БИРЖЕ (WEEX)</b>\n\n` +
                  `• Всего: <b>${total.toFixed(2)} USDT</b>\n` +
                  `• Свободно: <code>${free.toFixed(2)} USDT</code>\n` +
                  `• Используется: <code>${used.toFixed(2)} USDT</code>\n\n` +
@@ -93,7 +88,7 @@ export function createTelegramBotService(ctx: TelegramBotServiceContext) {
           return `❌ <b>РЕАЛЬНЫЙ БАЛАНС</b>\n\nНе удалось получить баланс USDT. Проверьте правильность прав API ключа (требуется доступ к балансу / Futures Read).`;
         }
       }
-      return `❌ <b>РЕАЛЬНЫЙ БАЛАНС</b>\n\nБиржа ${config.exchange} не поддерживается ccxt.`;
+      return `❌ <b>РЕАЛЬНЫЙ БАЛАНС</b>\n\nБиржа WEEX не поддерживается ccxt.`;
     } catch (e: any) {
       return `❌ <b>РЕАЛЬНЫЙ БАЛАНС</b>\n\nОшибка запроса к бирже:\n<code>${e?.message || e}</code>`;
     }

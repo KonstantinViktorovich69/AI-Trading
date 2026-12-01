@@ -1402,10 +1402,9 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 symbolsUndergoingRealOpen.add(normalizedSymbol);
                 (async () => {
                     try {
-                        const exClass = (ccxt as any)[config.exchange] as typeof ccxt.Exchange;
-                        if (exClass) {
-                            let defaultOptions = { defaultType: config.exchange === 'weex' ? 'swap' : 'future' };
-                            const client = deps.getCcxtClient(config);
+                        const client = deps.getCcxtClient(config);
+                        if (client) {
+                            let defaultOptions = { defaultType: 'swap' };
                             const balance = await deps.fetchCachedRealBalance(client, defaultOptions.defaultType, false, 'fetchBalance for real autopilot').catch(() => null);
                             let realBalanceUSDT = 100;
                             if (balance && balance.USDT) {

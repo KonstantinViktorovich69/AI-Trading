@@ -24,20 +24,18 @@ function Tooltip({ text, children, className }: { text: string, children: React.
 const getTradeUrl = (exchange: string = '', coin: string = '') => {
   const safeCoin = coin || '';
   const safeEx = (exchange || '').toLowerCase();
-  const base = safeCoin.split('/')[0] || safeCoin;
-  const quote = safeCoin.split('/')[1] || 'USDT';
+  const base = safeCoin.split(/[\/:-]/)[0] || safeCoin;
+  const quote = safeCoin.split(/[\/:-]/)[1] || 'USDT';
+  const baseUpper = base.toUpperCase();
   const baseLower = base.toLowerCase();
-  const quoteLower = quote.toLowerCase();
-  switch (safeEx) {
-    case 'okx': return `https://www.okx.com/trade-spot/${baseLower}-${quoteLower}`;
-    case 'htx': case 'huobi': return `https://www.htx.com/trade/${baseLower}_${quoteLower}`;
-    case 'kucoin': return `https://www.kucoin.com/trade/${base}-${quote}`;
-    case 'gateio': return `https://www.gate.io/trade/${base}_${quote}`;
-    case 'bitget': return `https://www.bitget.com/spot/${base}${quote}`;
-    case 'kraken': return `https://pro.kraken.com/app/trade/${baseLower}-${quoteLower}`;
-    case 'bitfinex': return `https://trading.bitfinex.com/t/${base}${quote}`;
-    default: return `https://coinmarketcap.com/currencies/${baseLower}/`;
+  if (safeEx === 'weex' || safeEx === '') {
+    const weexBase = ['PEPE', 'BONK', 'SHIB', 'FLOKI'].includes(baseUpper) ? `1000${baseUpper}` : baseUpper;
+    return `https://www.weex.com/trade/${weexBase}_${quote.toUpperCase()}`;
   }
+  if (safeEx === 'tradingview') {
+    return `https://www.tradingview.com/symbols/${baseUpper}${quote.toUpperCase()}/`;
+  }
+  return `https://coinmarketcap.com/currencies/${baseLower}/`;
 };
 
 const EXCHANGES = ['weex'];

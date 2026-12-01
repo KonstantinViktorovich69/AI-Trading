@@ -304,16 +304,15 @@ export class TradeManagerService {
       const globalSettings = this.deps.getGlobalSettings();
       const config = globalSettings?.exchangeApiConfig;
       if (config && config.isEnabled && config.apiKey) {
-        const exClass = (ccxt as any)[config.exchange] as typeof ccxt.Exchange;
+        const exClass = ccxt.weex as typeof ccxt.Exchange;
         if (exClass) {
-          const defaultOptions = { defaultType: config.exchange === 'weex' ? 'swap' : 'future' };
           const client = new exClass({
             apiKey: config.apiKey,
             secret: config.apiSecret,
             password: config.password,
             enableRateLimit: true,
-            options: defaultOptions,
-            headers: config.exchange === 'weex' ? this.deps.WEEX_HEADERS : undefined
+            options: { defaultType: 'swap' },
+            headers: this.deps.WEEX_HEADERS
           });
           
           await client.loadMarkets().catch(() => {});
