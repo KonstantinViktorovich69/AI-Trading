@@ -1,19 +1,19 @@
 {
   "settings": {
     "main": {
-      "virtualBalance": 66.61,
-      "startOfDayBalance": 72.61,
-      "lastResetDate": "2026-12-01",
-      "startOfWeekBalance": 69.61,
+      "virtualBalance": 69.85,
+      "startOfDayBalance": 69.61,
+      "lastResetDate": "2026-12-02",
+      "startOfWeekBalance": 61.42,
       "lastWeekCheckTime": 1790150445705,
       "userId": "polyakovats3110@gmail.com",
-      "updatedAt": 1796145487022,
-      "virtualEquity": 72.61,
+      "updatedAt": 1796203889039,
+      "virtualEquity": 69.82,
       "uiStatsResetTimestamp": 1791122286530
     },
     "globalConfig": {
-      "virtualBalance": 75.61,
-      "startOfDayBalance": 75.68,
+      "virtualBalance": 69.82,
+      "startOfDayBalance": 69.61,
       "telegramBots": [],
       "discordWebhooks": [],
       "exchangeApiConfig": {
@@ -26,18 +26,18 @@
       "btcShockThreshold": 1.5,
       "failedAutopilotSymbols": [],
       "modelWeights": {
-        "beta0": -0.8232801675692015,
-        "beta1": 1.0949540463371423,
-        "beta2": -0.3770959344884495,
-        "beta3": 0.7249958619926549,
-        "beta4": 0.5417978617693695,
-        "beta5": 0.2652452928318752,
-        "beta6": 0.4405417364132574,
-        "beta7": 0.19827215009630741,
-        "beta8": 0.9112931329612991,
-        "beta9": 1.368851030357161,
-        "beta10": 0.7373766032469231,
-        "beta11": 1.1106431625643611
+        "beta0": -0.6864897955363962,
+        "beta1": 1.094735055527875,
+        "beta2": 2.7284820093623434,
+        "beta3": 0.7429787504430757,
+        "beta4": 0.8167823688009441,
+        "beta5": 0.26411864864523205,
+        "beta6": 0.5770793440652662,
+        "beta7": 0.19823249566628814,
+        "beta8": 0.9940622019057063,
+        "beta9": 1.5052029761503811,
+        "beta10": 1.1792528110769633,
+        "beta11": 0.9737953179325568
       },
       "autopilotAggressiveness": "conservative",
       "isAiExpertTraderEnabled": true,
@@ -96,27 +96,32 @@
       "staleDataPauseSec": 300,
       "kbDedupeCap": true,
       "exchangeWsObserveOnly": false,
-      "btcFreshnessFastLoopEnabled": false,
+      "btcFreshnessFastLoopEnabled": true,
       "aiDailyBudgetEnabled": false,
       "aiDailyBudgetCalls": 20,
       "evidenceUsesArchive": false,
       "disabledPatterns": [],
-      "virtualEquity": 75.68,
+      "realRiskGuardEnabled": true,
+      "realStartingDepositUsd": 150,
+      "realMaxDrawdownPct": 3,
+      "realPerTradeRiskPct": 0.75,
+      "evidenceRequiredExitLogicVersion": null,
+      "virtualEquity": 69.61,
       "uiStatsResetTimestamp": 1791122286530,
       "modelStatusMetadata": {
         "totalLearnedTrades": 0,
         "lastRetrained": 0
       },
-      "stateRevision": 36,
-      "updatedAt": 1795678580993,
+      "stateRevision": 40,
+      "updatedAt": 1796196639924,
       "regimeUsesRealBtcCandles": true,
       "blockEntriesOnEstimatedFeatures": true,
       "modelSideAwareFeatures": true,
       "requireModelMaturity": true,
       "modelMinSamplesForAdjustment": 100
     },
-    "virtualBalance": 66.61,
-    "startOfDayBalance": 72.61
+    "virtualBalance": 69.85,
+    "startOfDayBalance": 69.61
   },
   "trades": [
     {
@@ -14255,12 +14260,12 @@
       "side": "LONG",
       "action": "BUY",
       "entryPrice": 0.1272,
-      "amount": 3,
+      "amount": 0.98,
       "initialAmount": 3,
       "margin": 3,
       "initialMargin": 3,
       "leverage": 2,
-      "status": "OPEN",
+      "status": "CLOSED",
       "openTime": 1796144609220,
       "mode": "AUTO",
       "isReal": false,
@@ -14402,26 +14407,26 @@
           "estimatedFields": []
         }
       },
-      "stopLoss": 0.126103,
+      "stopLoss": 0.129998,
       "takeProfit": 0.134383,
       "tpStages": [
         {
           "targetPrice": 0.129479,
           "targetPercent": 1.65,
           "closeRatio": 0.35,
-          "executed": false
+          "executed": true
         },
         {
           "targetPrice": 0.13123,
           "targetPercent": 3.02,
           "closeRatio": 0.37,
-          "executed": false
+          "executed": true
         },
         {
           "targetPrice": 0.132982,
           "targetPercent": 4.4,
           "closeRatio": 0.2,
-          "executed": false
+          "executed": true
         },
         {
           "targetPrice": 0.134383,
@@ -14485,6 +14490,31 @@
           "type": "OPEN",
           "price": 0.1272,
           "amount": 3
+        },
+        {
+          "time": 1796154120000,
+          "type": "CLOSE",
+          "price": 0.129479,
+          "amount": 1.05
+        },
+        {
+          "time": 1796154900000,
+          "type": "CLOSE",
+          "price": 0.13123,
+          "amount": 0.72
+        },
+        {
+          "time": 1796155440000,
+          "type": "CLOSE",
+          "price": 0.132982,
+          "amount": 0.25
+        },
+        {
+          "time": 1796196639566,
+          "type": "CLOSE",
+          "price": 0.134383,
+          "amount": 0.98,
+          "realizedPnlUsd": 0.10754544654088041
         }
       ],
       "marketType": "FUTURES",
@@ -14586,14 +14616,818 @@
         "Паттерн 'Шпиль на 1м' (1m Spire Pump Climax): Внезапный вертикальный выстрел монеты на 1m ТФ с образованием длиннющей верхней тени (>50-70% диапазона свечи) на экстремальном объеме. Быстрая зачистка лонгистов в лимиты продавца. Вход Sell Limit в верхнюю треть тени.",
         "Паттерн 'Ретест Зоны Фитиля / Двойная Вершина' (Wick Zone Retest / Double Peak): Повторный тест зоны экстремума верхнего фитиля предыдущей кульминационной свечи на младших ТФ на снижающейся торговой активности (затухание объема на второй вершине). Вход лимитным ордером (Sell Limit) под хай первой тени."
       ],
-      "lastAliveAt": 1796145486492,
-      "currentPrice": 0.12702,
-      "highestPrice": 0.1272,
+      "lastAliveAt": 1796196639560,
+      "currentPrice": 0.12996,
+      "highestPrice": 0.12996,
       "lowestPrice": 0.12664,
-      "maxReachedUnleveragedPnl": 0,
-      "slViolationSeconds": 0,
+      "maxReachedUnleveragedPnl": 2.1698113207547047,
+      "slViolationSeconds": 1,
       "aiAdvice": "[Авто-правила Агента №1 [Пауза Gemini / Квант-Защита]] Позиция удерживается (HOLD). PnL: -0.28%. Защитные механизмы PTTP, Z-Shield и стоп-ордера активны.",
-      "userId": "polyakovats3110@gmail.com"
+      "userId": "polyakovats3110@gmail.com",
+      "gapEvents": [
+        {
+          "id": "gap_1796195070821_ujier",
+          "kind": "RESTART_GAP_ESTIMATED",
+          "from": 1796145486492,
+          "to": 1796195980298
+        }
+      ],
+      "gapAffected": true,
+      "gapFrom": 1796145486492,
+      "gapTo": 1796195980298,
+      "gapSec": 50494,
+      "gapReplayFrom": 1796145486492,
+      "gapReplayStatus": "DONE",
+      "gapReplayAttempts": 0,
+      "isProtected": true,
+      "closeReasonCode": "TAKE_PROFIT",
+      "closedByGapReplay": true,
+      "gapReplayEventTime": 1796155980000,
+      "gapReplayTimeframe": "1m",
+      "gapReplayApprox": true,
+      "isClosing": true,
+      "closeTime": 1796155980000,
+      "closeDetectedAt": 1796196639566,
+      "closePrice": 0.134383,
+      "closeReason": "Gap replay: Take Profit Hit at 0.134383 (TP was 0.134383)",
+      "notes": "Gap replay: Take Profit Hit at 0.134383 (TP was 0.134383)",
+      "pnl": 0.20705707547169805,
+      "pnlPercent": 6.901902515723268,
+      "grossPnlUsd": 0.21665707547169807,
+      "feeUsd": 0.007199999999999999,
+      "slippageUsd": 0.0024000000000000002,
+      "costModelVersion": 2,
+      "netPnlTakerFee": 6.8219,
+      "netPnlTakerFeeUsd": 0.204657,
+      "outcome": 1
+    },
+    {
+      "id": "TR-1796196863397-R2",
+      "symbol": "PIEVERSE/USDT:USDT",
+      "side": "SHORT",
+      "action": "SELL",
+      "entryPrice": 3.2526,
+      "amount": 4.2,
+      "initialAmount": 4.2,
+      "margin": 4.2,
+      "initialMargin": 4.2,
+      "leverage": 2,
+      "status": "CLOSED",
+      "openTime": 1796196863434,
+      "mode": "AUTO",
+      "isReal": false,
+      "isPaper": true,
+      "dataOrigin": "PAPER",
+      "decisionSource": "COMMITTEE",
+      "marketRegime": "RANGING_FLAT",
+      "decisionTrace": {
+        "id": "dt_1796196850719_nu1x9n",
+        "timestamp": 1796196850719,
+        "symbol": "PIEVERSE/USDT:USDT",
+        "side": "SHORT",
+        "marketRegime": "RANGING_FLAT",
+        "regimeConfidence": 0.82,
+        "factors": [
+          {
+            "name": "RSI_15M",
+            "category": "TECHNICAL",
+            "value": 74.7,
+            "weight": 15,
+            "direction": "SHORT",
+            "passed": true,
+            "notes": "RSI на уровне 74.7 (Перекупленность)"
+          },
+          {
+            "name": "SAR_REVERSAL_TRIGGER",
+            "category": "TECHNICAL",
+            "value": 0,
+            "weight": 20,
+            "direction": "SHORT",
+            "passed": false,
+            "notes": "SAR не подтверждает разворот"
+          },
+          {
+            "name": "VOLUME_CLIMAX_SPIKE",
+            "category": "VOLUME",
+            "value": "1.3x",
+            "weight": 18,
+            "direction": "SHORT",
+            "passed": false,
+            "notes": "Аномальный всплеск объема торгов: 1.3x от среднего"
+          },
+          {
+            "name": "TOP_WICK_REJECTION",
+            "category": "STRUCTURE",
+            "value": "43.6%",
+            "weight": 15,
+            "direction": "SHORT",
+            "passed": true,
+            "notes": "Размер разворотного фитиля: 43.6% (отказ от продолжения движения)"
+          },
+          {
+            "name": "LIQUIDITY_SWEEP",
+            "category": "STRUCTURE",
+            "value": "CONFIRMED",
+            "weight": 15,
+            "direction": "SHORT",
+            "passed": true,
+            "notes": "Зафиксировано снятие ликвидности за локальным экстремумом"
+          },
+          {
+            "name": "MARKET_STRUCTURE_SHIFT_BOS_CHOCH",
+            "category": "STRUCTURE",
+            "value": "CONFIRMED",
+            "weight": 15,
+            "direction": "SHORT",
+            "passed": true,
+            "notes": "Локальный слом структуры (BOS/ChoCh) подтвержден"
+          }
+        ],
+        "agentVotes": [
+          {
+            "agentId": "scout_agent",
+            "agentName": "ИИ-Сканер (Scout Agent)",
+            "role": "SCOUT",
+            "vote": "APPROVE_SHORT",
+            "confidence": 89,
+            "assignedWeight": 1,
+            "weightedScore": 89,
+            "reason": "Обнаружен паттерн \"🧹 False Breakout (Ложный пробой)\"",
+            "timestamp": 1796196850719
+          },
+          {
+            "agentId": "bull_analyst",
+            "agentName": "Бычий Аналитик (Bull Analyst)",
+            "role": "BULL_ANALYST",
+            "vote": "HOLD",
+            "confidence": 79,
+            "assignedWeight": 0.2,
+            "weightedScore": 15.8,
+            "reason": "Покупательские импульсы иссякли (сопротивление покупателей отсутствует)",
+            "timestamp": 1796196850719
+          },
+          {
+            "agentId": "bear_analyst",
+            "agentName": "Медвежий Аналитик (Bear Analyst)",
+            "role": "BEAR_ANALYST",
+            "vote": "APPROVE_SHORT",
+            "confidence": 89,
+            "assignedWeight": 1,
+            "weightedScore": 89,
+            "reason": "Медвежий сетап: фитиль 43.6%",
+            "timestamp": 1796196850719
+          },
+          {
+            "agentId": "liquidity_hunter",
+            "agentName": "Охотник за Ликвидностью (Liquidity Hunter)",
+            "role": "LIQUIDITY_HUNTER",
+            "vote": "APPROVE_SHORT",
+            "confidence": 90,
+            "assignedWeight": 1,
+            "weightedScore": 90,
+            "reason": "Снятие ликвидности подтверждено",
+            "timestamp": 1796196850719
+          },
+          {
+            "agentId": "risk_sentinel",
+            "agentName": "Риск-Страж (Risk Sentinel)",
+            "role": "RISK_SENTINEL",
+            "vote": "APPROVE_SHORT",
+            "confidence": 85,
+            "assignedWeight": 1.2,
+            "weightedScore": 102,
+            "reason": "Риск-фильтры пройдены успешно",
+            "timestamp": 1796196850719
+          }
+        ],
+        "consensusScore": 86,
+        "requiredScore": 68,
+        "passedConsensus": true,
+        "rejectionReasons": [],
+        "executionMode": "PAPER",
+        "triggerPattern": "🧹 False Breakout (Ложный пробой)",
+        "metadata": {
+          "indicatorsSource": "OHLCV",
+          "hasRealOhlcv": true,
+          "volumeSpike": 1.31,
+          "dataQuality": "REAL",
+          "estimatedFields": []
+        }
+      },
+      "stopLoss": 3.28776,
+      "takeProfit": 3.24112,
+      "tpStages": [
+        {
+          "targetPrice": 3.24218,
+          "targetPercent": 0.01,
+          "closeRatio": 0.35,
+          "executed": false
+        },
+        {
+          "targetPrice": 3.2418,
+          "targetPercent": 0.03,
+          "closeRatio": 0.37,
+          "executed": false
+        },
+        {
+          "targetPrice": 3.24142,
+          "targetPercent": 0.04,
+          "closeRatio": 0.2,
+          "executed": false
+        },
+        {
+          "targetPrice": 3.24112,
+          "targetPercent": 0.05,
+          "closeRatio": 1,
+          "executed": false
+        }
+      ],
+      "gridOrders": [],
+      "correlationId": "corr_mv_1796196850855_zm27s",
+      "correlationContext": {
+        "correlationId": "corr_mv_1796196850855_zm27s",
+        "proposedTradeId": "TR-1796196863397-R2",
+        "entryIntentId": "intent_1796196850855_4rb0fbf",
+        "signalId": "sig_1796196850855",
+        "strategyId": "CANONICAL_QUANT_SCALP_V2",
+        "strategyVersion": "2.1.0",
+        "stateRevision": 1296078,
+        "emittedAt": 1796196863400
+      },
+      "entryIntentId": "intent_1796196850855_4rb0fbf",
+      "intentId": "intent_1796196850855_4rb0fbf",
+      "tradeIntentId": "intent_1796196850855_4rb0fbf",
+      "signalId": "sig_1796196850855",
+      "strategyId": "CANONICAL_QUANT_SCALP_V2",
+      "strategyVersion": "2.1.0",
+      "matchedRuleIds": [
+        "RULE_SAR_M1_M15",
+        "RULE_VWAP_ALIGNMENT",
+        "PAT_EXPLICIT_SHORT_STRATEGY_SIGNAL"
+      ],
+      "matchedRules": [
+        "RULE_SAR_M1_M15",
+        "RULE_VWAP_ALIGNMENT",
+        "PAT_EXPLICIT_SHORT_STRATEGY_SIGNAL"
+      ],
+      "features": [
+        0,
+        24.700000000000003,
+        1.0553041614385468,
+        8.316366639737268,
+        0.38950199387925266,
+        1,
+        -0.1561704154826353,
+        0.4364406779660995,
+        0,
+        6.676983487187227,
+        -1
+      ],
+      "committeeDecisionId": "comm_1796196863400_lmde3",
+      "agentDecisionIds": [
+        "dec_hunter_1796196863400_hj3w2",
+        "dec_bear_1796196863400_a2ohz",
+        "comm_1796196863400_lmde3"
+      ],
+      "stateRevision": 1296078,
+      "lineageStatus": "COMPLIANT",
+      "history": [
+        {
+          "time": 1796196863434,
+          "type": "OPEN",
+          "price": 3.2526,
+          "amount": 4.2
+        },
+        {
+          "time": 1796203888728,
+          "type": "CLOSE",
+          "price": 3.24112,
+          "amount": 4.2,
+          "realizedPnlUsd": 0.016207666482199262
+        }
+      ],
+      "marketType": "FUTURES",
+      "resolvedMarketType": "FUTURES",
+      "requestedMode": "HYBRID",
+      "allowedDirections": "BOTH",
+      "scannerSide": "SHORT",
+      "strategySide": "SHORT",
+      "committeeSide": "SHORT",
+      "executionSide": "SHORT",
+      "gateDiagnostics": {
+        "dataCompleteness": true,
+        "spreadSafety": true,
+        "spreadGate": true,
+        "liquiditySafety": true,
+        "volumeGate": true,
+        "strictLiquidityWouldBlock": false,
+        "fundingSafety": true,
+        "fundingGate": true,
+        "strategy_ADAPTIVE_DYNAMIC": true,
+        "sideInvariantMatch": true,
+        "directionAllowed": true,
+        "patternNotBlacklisted": true,
+        "confidenceGate": true
+      },
+      "sourcePath": "MAIN_VIRTUAL",
+      "exitLogicVersion": 2,
+      "aiAvailableAtEntry": false,
+      "entryFlagsSnapshot": {
+        "btcFreshnessFastLoopEnabled": true,
+        "evidenceUsesArchive": false,
+        "disabledPatterns": []
+      },
+      "configVersion": "e2314961-aca42b2b",
+      "buildId": "e2314961",
+      "processStartedAt": 1796196632231,
+      "featuresVersion": 2,
+      "entryDiagnostics": {
+        "indicatorsSource": "OHLCV",
+        "dataQuality": "REAL",
+        "estimatedFields": [],
+        "featuresVersion": 2,
+        "features": [
+          0,
+          24.700000000000003,
+          1.0553041614385468,
+          8.316366639737268,
+          0.38950199387925266,
+          1,
+          -0.1561704154826353,
+          0.4364406779660995,
+          0,
+          6.676983487187227,
+          -1
+        ],
+        "featuresHadIndicators": true,
+        "featuresV2": [
+          0,
+          24.700000000000003,
+          1.0553041614385468,
+          8.316366639737268,
+          0.38950199387925266,
+          0,
+          -0.37320409267869464,
+          0.4364406779660995,
+          0,
+          6.676983487187227,
+          -1
+        ],
+        "featuresV2HadIndicators": true,
+        "featuresV2KeyUsed": "PIEVERSEUSDT",
+        "quantPV2": null,
+        "aiScoreRaw": 89,
+        "kbPenalty": 0,
+        "kbPenaltyCapped": 0,
+        "kbBonus": 0,
+        "quantP": 0.99,
+        "aiScoreFinal": 89,
+        "volume24h": 24687956.576,
+        "volumeSpike": 1.31,
+        "marketRegime": "RANGING_FLAT",
+        "cellVerdict": {
+          "cellKey": "Ложный пробой (VWAP Reclaim)|SHORT|RANGING_FLAT",
+          "level": "none",
+          "n": 0,
+          "verdict": "NEUTRAL",
+          "adjustment": 0
+        },
+        "shadow": {
+          "regimeReal": "RANGING_FLAT",
+          "wouldBlockEstimatedFeatures": false,
+          "pSideAware": 0.99,
+          "pAdjustmentWouldBeZero": true,
+          "strictLiquidityWouldBlock": false
+        }
+      },
+      "lastAliveAt": 1796203888725,
+      "currentPrice": 3.14,
+      "highestPrice": 3.2824,
+      "lowestPrice": 3.14,
+      "maxReachedUnleveragedPnl": 3.4618459078890744,
+      "slViolationSeconds": 0,
+      "aiAdvice": "[Авто-правила Агента №1 [Пауза Gemini / Квант-Защита]] Позиция удерживается (HOLD). PnL: -0.42%. Защитные механизмы PTTP, Z-Shield и стоп-ордера активны.",
+      "maxReachedPnl": 6.253458771444391,
+      "userId": "polyakovats3110@gmail.com",
+      "gapEvents": [
+        {
+          "id": "gap_1796203851931_o469d",
+          "kind": "RESTART_GAP_ESTIMATED",
+          "from": 1796197234649,
+          "to": 1796203851930
+        }
+      ],
+      "gapAffected": true,
+      "gapFrom": 1796197234649,
+      "gapTo": 1796203851930,
+      "gapSec": 6617,
+      "gapReplayFrom": 1796197234649,
+      "gapReplayStatus": "DONE",
+      "gapReplayAttempts": 0,
+      "closeReasonCode": "TAKE_PROFIT",
+      "closedByGapReplay": true,
+      "gapReplayEventTime": 1796197320000,
+      "gapReplayTimeframe": "1m",
+      "gapReplayApprox": true,
+      "isClosing": true,
+      "closeTime": 1796197320000,
+      "closeDetectedAt": 1796203888728,
+      "closePrice": 3.24112,
+      "closeReason": "Gap replay: Take Profit Hit at 3.24112 (TP was 3.24112)",
+      "notes": "Gap replay: Take Profit Hit at 3.24112 (TP was 3.24112)",
+      "pnl": 0.016207666482199262,
+      "pnlPercent": 0.3858968210047443,
+      "grossPnlUsd": 0.02964766648219926,
+      "feeUsd": 0.010079999999999999,
+      "slippageUsd": 0.00336,
+      "costModelVersion": 2,
+      "netPnlTakerFee": 0.3059,
+      "netPnlTakerFeeUsd": 0.012848,
+      "outcome": 1
+    },
+    {
+      "id": "TR-1796197103289-KL",
+      "symbol": "1000PEPE/USDT:USDT",
+      "side": "LONG",
+      "action": "BUY",
+      "entryPrice": 0.0034434,
+      "amount": 4.2,
+      "initialAmount": 4.2,
+      "margin": 4.2,
+      "initialMargin": 4.2,
+      "leverage": 2,
+      "status": "CLOSED",
+      "openTime": 1796197103322,
+      "mode": "AUTO",
+      "isReal": false,
+      "isPaper": true,
+      "dataOrigin": "PAPER",
+      "decisionSource": "COMMITTEE",
+      "marketRegime": "RANGING_FLAT",
+      "decisionTrace": {
+        "id": "dt_1796197018730_jetls7",
+        "timestamp": 1796197018730,
+        "symbol": "1000PEPE/USDT:USDT",
+        "side": "LONG",
+        "marketRegime": "RANGING_FLAT",
+        "regimeConfidence": 0.82,
+        "factors": [
+          {
+            "name": "RSI_15M",
+            "category": "TECHNICAL",
+            "value": 49.87,
+            "weight": 15,
+            "direction": "NEUTRAL",
+            "passed": false,
+            "notes": "RSI на уровне 49.9 (Нейтральный)"
+          },
+          {
+            "name": "SAR_REVERSAL_TRIGGER",
+            "category": "TECHNICAL",
+            "value": 0,
+            "weight": 20,
+            "direction": "LONG",
+            "passed": false,
+            "notes": "SAR не подтверждает разворот"
+          },
+          {
+            "name": "VOLUME_CLIMAX_SPIKE",
+            "category": "VOLUME",
+            "value": "0.8x",
+            "weight": 18,
+            "direction": "LONG",
+            "passed": false,
+            "notes": "Аномальный всплеск объема торгов: 0.8x от среднего"
+          },
+          {
+            "name": "BOTTOM_WICK_REJECTION",
+            "category": "STRUCTURE",
+            "value": "65.7%",
+            "weight": 15,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Размер разворотного фитиля: 65.7% (отказ от продолжения движения)"
+          },
+          {
+            "name": "LIQUIDITY_SWEEP",
+            "category": "STRUCTURE",
+            "value": "CONFIRMED",
+            "weight": 15,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Зафиксировано снятие ликвидности за локальным экстремумом"
+          },
+          {
+            "name": "MARKET_STRUCTURE_SHIFT_BOS_CHOCH",
+            "category": "STRUCTURE",
+            "value": "CONFIRMED",
+            "weight": 15,
+            "direction": "LONG",
+            "passed": true,
+            "notes": "Локальный слом структуры (BOS/ChoCh) подтвержден"
+          }
+        ],
+        "agentVotes": [
+          {
+            "agentId": "scout_agent",
+            "agentName": "ИИ-Сканер (Scout Agent)",
+            "role": "SCOUT",
+            "vote": "APPROVE_LONG",
+            "confidence": 88,
+            "assignedWeight": 1,
+            "weightedScore": 88,
+            "reason": "Обнаружен паттерн \"🎯 Bottom Wick Retest (Ретест дна)\"",
+            "timestamp": 1796197018730
+          },
+          {
+            "agentId": "bull_analyst",
+            "agentName": "Бычий Аналитик (Bull Analyst)",
+            "role": "BULL_ANALYST",
+            "vote": "APPROVE_LONG",
+            "confidence": 88,
+            "assignedWeight": 1,
+            "weightedScore": 88,
+            "reason": "Бычий импульс с RSI 49.9",
+            "timestamp": 1796197018730
+          },
+          {
+            "agentId": "bear_analyst",
+            "agentName": "Медвежий Аналитик (Bear Analyst)",
+            "role": "BEAR_ANALYST",
+            "vote": "HOLD",
+            "confidence": 78,
+            "assignedWeight": 0.2,
+            "weightedScore": 15.6,
+            "reason": "Продажи иссякли (давление продавцов отсутствует)",
+            "timestamp": 1796197018730
+          },
+          {
+            "agentId": "liquidity_hunter",
+            "agentName": "Охотник за Ликвидностью (Liquidity Hunter)",
+            "role": "LIQUIDITY_HUNTER",
+            "vote": "APPROVE_LONG",
+            "confidence": 90,
+            "assignedWeight": 1,
+            "weightedScore": 90,
+            "reason": "Снятие ликвидности подтверждено",
+            "timestamp": 1796197018730
+          },
+          {
+            "agentId": "risk_sentinel",
+            "agentName": "Риск-Страж (Risk Sentinel)",
+            "role": "RISK_SENTINEL",
+            "vote": "APPROVE_LONG",
+            "confidence": 85,
+            "assignedWeight": 1.2,
+            "weightedScore": 102,
+            "reason": "Риск-фильтры пройдены успешно",
+            "timestamp": 1796197018730
+          }
+        ],
+        "consensusScore": 85,
+        "requiredScore": 68,
+        "passedConsensus": true,
+        "rejectionReasons": [],
+        "executionMode": "PAPER",
+        "triggerPattern": "🎯 Bottom Wick Retest (Ретест дна)",
+        "metadata": {
+          "indicatorsSource": "OHLCV",
+          "hasRealOhlcv": true,
+          "volumeSpike": 0.84,
+          "dataQuality": "REAL",
+          "estimatedFields": []
+        }
+      },
+      "stopLoss": 0.003455,
+      "takeProfit": 0.003643,
+      "tpStages": [
+        {
+          "targetPrice": 0.00351,
+          "targetPercent": 1.65,
+          "closeRatio": 0.35,
+          "executed": false
+        },
+        {
+          "targetPrice": 0.003557,
+          "targetPercent": 3.01,
+          "closeRatio": 0.37,
+          "executed": false
+        },
+        {
+          "targetPrice": 0.003605,
+          "targetPercent": 4.4,
+          "closeRatio": 0.2,
+          "executed": false
+        },
+        {
+          "targetPrice": 0.003643,
+          "targetPercent": 5.5,
+          "closeRatio": 1,
+          "executed": false
+        }
+      ],
+      "gridOrders": [],
+      "correlationId": "corr_mv_1796197018852_qjuao",
+      "correlationContext": {
+        "correlationId": "corr_mv_1796197018852_qjuao",
+        "proposedTradeId": "TR-1796197103289-KL",
+        "entryIntentId": "intent_1796197018852_wwg0vhh",
+        "signalId": "sig_1796197018852",
+        "strategyId": "CANONICAL_QUANT_SCALP_V2",
+        "strategyVersion": "2.1.0",
+        "stateRevision": 1296108,
+        "emittedAt": 1796197103292
+      },
+      "entryIntentId": "intent_1796197018852_wwg0vhh",
+      "intentId": "intent_1796197018852_wwg0vhh",
+      "tradeIntentId": "intent_1796197018852_wwg0vhh",
+      "signalId": "sig_1796197018852",
+      "strategyId": "CANONICAL_QUANT_SCALP_V2",
+      "strategyVersion": "2.1.0",
+      "matchedRuleIds": [
+        "RULE_SAR_M1_M15",
+        "RULE_VWAP_ALIGNMENT",
+        "PAT_EXPLICIT_LONG_STRATEGY_SIGNAL"
+      ],
+      "matchedRules": [
+        "RULE_SAR_M1_M15",
+        "RULE_VWAP_ALIGNMENT",
+        "PAT_EXPLICIT_LONG_STRATEGY_SIGNAL"
+      ],
+      "features": [
+        0,
+        0.13000000000000256,
+        -0.10844095683444478,
+        0.5875678234402574,
+        -0.037699736101849776,
+        1,
+        0.2652103479946097,
+        0.6571428571428518,
+        0,
+        2.9673140241135427,
+        1
+      ],
+      "committeeDecisionId": "comm_1796197103292_ewnm4",
+      "agentDecisionIds": [
+        "dec_hunter_1796197103292_rvrsl",
+        "dec_bear_1796197103292_y59qx",
+        "comm_1796197103292_ewnm4"
+      ],
+      "stateRevision": 1296108,
+      "lineageStatus": "COMPLIANT",
+      "history": [
+        {
+          "time": 1796197103322,
+          "type": "OPEN",
+          "price": 0.0034434,
+          "amount": 4.2
+        },
+        {
+          "time": 1796203888832,
+          "type": "CLOSE",
+          "price": 0.003453,
+          "amount": 4.2,
+          "realizedPnlUsd": 0.00997871406168273
+        }
+      ],
+      "marketType": "FUTURES",
+      "resolvedMarketType": "FUTURES",
+      "requestedMode": "HYBRID",
+      "allowedDirections": "BOTH",
+      "scannerSide": "LONG",
+      "strategySide": "LONG",
+      "committeeSide": "LONG",
+      "executionSide": "LONG",
+      "gateDiagnostics": {
+        "dataCompleteness": true,
+        "spreadSafety": true,
+        "spreadGate": true,
+        "liquiditySafety": true,
+        "volumeGate": true,
+        "strictLiquidityWouldBlock": false,
+        "fundingSafety": true,
+        "fundingGate": true,
+        "strategy_ADAPTIVE_DYNAMIC": true,
+        "sideInvariantMatch": true,
+        "directionAllowed": true,
+        "patternNotBlacklisted": true,
+        "confidenceGate": true
+      },
+      "sourcePath": "MAIN_VIRTUAL",
+      "exitLogicVersion": 2,
+      "aiAvailableAtEntry": false,
+      "entryFlagsSnapshot": {
+        "btcFreshnessFastLoopEnabled": true,
+        "evidenceUsesArchive": false,
+        "disabledPatterns": []
+      },
+      "configVersion": "e2314961-aca42b2b",
+      "buildId": "e2314961",
+      "processStartedAt": 1796196632231,
+      "featuresVersion": 2,
+      "entryDiagnostics": {
+        "indicatorsSource": "OHLCV",
+        "dataQuality": "REAL",
+        "estimatedFields": [],
+        "featuresVersion": 2,
+        "features": [
+          0,
+          0.13000000000000256,
+          -0.10844095683444478,
+          0.5875678234402574,
+          -0.037699736101849776,
+          1,
+          0.2652103479946097,
+          0.6571428571428518,
+          0,
+          2.9673140241135427,
+          1
+        ],
+        "featuresHadIndicators": true,
+        "featuresV2": [
+          0,
+          0.13000000000000256,
+          -0.10844095683444478,
+          0.5875678234402574,
+          -0.037699736101849776,
+          0,
+          -0.16935740354777845,
+          0.6571428571428518,
+          0,
+          2.9673140241135427,
+          1
+        ],
+        "featuresV2HadIndicators": true,
+        "featuresV2KeyUsed": "1000PEPEUSDT",
+        "quantPV2": null,
+        "aiScoreRaw": 88,
+        "kbPenalty": 0,
+        "kbPenaltyCapped": 0,
+        "kbBonus": 0,
+        "quantP": 0.99,
+        "aiScoreFinal": 88,
+        "volume24h": 990641613.58497,
+        "volumeSpike": 0.84,
+        "marketRegime": "RANGING_FLAT",
+        "cellVerdict": {
+          "cellKey": "Ретест Фитиля / Двойная Вершина/Дно|LONG|RANGING_FLAT",
+          "level": "none",
+          "n": 0,
+          "verdict": "NEUTRAL",
+          "adjustment": 0
+        },
+        "shadow": {
+          "regimeReal": "RANGING_FLAT",
+          "wouldBlockEstimatedFeatures": false,
+          "pSideAware": 0.99,
+          "pAdjustmentWouldBeZero": true,
+          "strictLiquidityWouldBlock": false
+        }
+      },
+      "lastAliveAt": 1796203888830,
+      "currentPrice": 0.0034436,
+      "highestPrice": 0.0034436,
+      "lowestPrice": 0.0034391,
+      "maxReachedUnleveragedPnl": 0.00580821281290816,
+      "slViolationSeconds": 1,
+      "aiAdvice": "[Авто-правила Агента №1 [Пауза Gemini / Квант-Защита]] Позиция удерживается (HOLD). PnL: -0.21%. Защитные механизмы PTTP, Z-Shield и стоп-ордера активны.",
+      "userId": "polyakovats3110@gmail.com",
+      "gapEvents": [
+        {
+          "id": "gap_1796203851931_o469d",
+          "kind": "RESTART_GAP_ESTIMATED",
+          "from": 1796197234649,
+          "to": 1796203851930
+        }
+      ],
+      "gapAffected": true,
+      "gapFrom": 1796197234649,
+      "gapTo": 1796203851930,
+      "gapSec": 6617,
+      "gapReplayFrom": 1796197234649,
+      "gapReplayStatus": "DONE",
+      "gapReplayAttempts": 0,
+      "isProtected": true,
+      "closeReasonCode": "STOP_LOSS",
+      "closedByGapReplay": true,
+      "gapReplayEventTime": 1796200680000,
+      "gapReplayTimeframe": "1m",
+      "gapReplayApprox": true,
+      "isClosing": true,
+      "closeTime": 1796200680000,
+      "closeDetectedAt": 1796203888832,
+      "closePrice": 0.003453,
+      "closeReason": "Gap replay: Stop Loss Hit at 0.003453 (SL was 0.003455)",
+      "notes": "Gap replay: Stop Loss Hit at 0.003453 (SL was 0.003455)",
+      "pnl": 0.00997871406168273,
+      "pnlPercent": 0.23758843004006497,
+      "grossPnlUsd": 0.02341871406168273,
+      "feeUsd": 0.010079999999999999,
+      "slippageUsd": 0.00336,
+      "costModelVersion": 2,
+      "netPnlTakerFee": 0.1576,
+      "netPnlTakerFeeUsd": 0.006619,
+      "outcome": 1
     }
   ],
   "knowledge": [
@@ -23510,60 +24344,6 @@
   ],
   "agentExchangeLogs": [
     {
-      "id": "el_1792397782786_acmhl",
-      "timestamp": 1792397782786,
-      "fromAgent": "EXPERT",
-      "toAgent": "RETROSPECTIVE",
-      "message": "Приняты адаптивные ретроспективные корректировки",
-      "details": "Экспертные инструкции обновлены: Внедрить обязательное использование скользящих лимитных заявок (Pegged/Post-Only) для защиты от рыно...",
-      "type": "success"
-    },
-    {
-      "id": "el_1792398708326_x3089",
-      "timestamp": 1792398708326,
-      "fromAgent": "RETROSPECTIVE",
-      "toAgent": "EXPERT",
-      "message": "Проведен аудит закрытых сделок.",
-      "details": "Винрейт стабилен, активирована защита от проскальзываний.",
-      "type": "info"
-    },
-    {
-      "id": "el_1792398708326_iris7",
-      "timestamp": 1792398708326,
-      "fromAgent": "ARCHIVIST",
-      "toAgent": "ALL",
-      "message": "Оптимизирована база знаний.",
-      "details": "Проведена программная дедупликация авто-правил.",
-      "type": "success"
-    },
-    {
-      "id": "el_1792398708326_m17tn",
-      "timestamp": 1792398708326,
-      "fromAgent": "EXPERT",
-      "toAgent": "ALL",
-      "message": "Регламент эксперту актуализирован.",
-      "details": "Внедрены лимитные ордера Pegged/Post-Only.",
-      "type": "warning"
-    },
-    {
-      "id": "el_1792398708327_f9u6l",
-      "timestamp": 1792398708327,
-      "fromAgent": "EXPERT",
-      "toAgent": "RETROSPECTIVE",
-      "message": "Приняты адаптивные ретроспективные корректировки",
-      "details": "Экспертные инструкции обновлены: Внедрить обязательное использование скользящих лимитных заявок (Pegged/Post-Only) для защиты от рыно...",
-      "type": "success"
-    },
-    {
-      "id": "el_1792399277784_yospg",
-      "timestamp": 1792399277784,
-      "fromAgent": "RETROSPECTIVE",
-      "toAgent": "EXPERT",
-      "message": "Проведен аудит закрытых сделок.",
-      "details": "Винрейт стабилен, активирована защита от проскальзываний.",
-      "type": "info"
-    },
-    {
       "id": "el_1792399277784_k2633",
       "timestamp": 1792399277784,
       "fromAgent": "ARCHIVIST",
@@ -24408,11 +25188,65 @@
       "message": "Ретроспективное совещание завершено",
       "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
       "type": "success"
+    },
+    {
+      "id": "el_1796196640672_vajkg",
+      "timestamp": 1796196640672,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
+    },
+    {
+      "id": "el_1796196813720_if1z2",
+      "timestamp": 1796196813720,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
+    },
+    {
+      "id": "el_1796203891791_12xsp",
+      "timestamp": 1796203891791,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
+    },
+    {
+      "id": "el_1796204056002_scoig",
+      "timestamp": 1796204056002,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
+    },
+    {
+      "id": "el_1796204956210_rzwkr",
+      "timestamp": 1796204956210,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
+    },
+    {
+      "id": "el_1796205855906_m8ri9",
+      "timestamp": 1796205855906,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
     }
   ],
   "aiCommitteeHistory": [],
-  "stateRevision": 1296066,
-  "updatedAt": 1796145487023,
+  "stateRevision": 1296164,
+  "updatedAt": 1796205856103,
   "aiExpertTraderInstructionsHistory": [
     {
       "id": "inst_1792223010329_4wtk3",
@@ -24556,204 +25390,12 @@
     }
   ],
   "optimizerSummary": {
-    "timestamp": 1796145435897,
+    "timestamp": 1796205856037,
     "winRate": 0,
     "summary": "ИИ недоступен, ретроспектива пропущена",
     "expertModifications": ""
   },
   "aiPerformanceReports": [
-    {
-      "id": "rep_1792397782786_acz1j",
-      "timestamp": 1792397782786,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 25,
-          "count": 4,
-          "profitCount": 1,
-          "totalPnl": -0.5738947236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
-    {
-      "id": "rep_1792398708327_1d9al",
-      "timestamp": 1792398708327,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 33.33333333333333,
-          "count": 3,
-          "profitCount": 1,
-          "totalPnl": -0.5672547236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
-    {
-      "id": "rep_1792399278229_aj73w",
-      "timestamp": 1792399278229,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 33.33333333333333,
-          "count": 3,
-          "profitCount": 1,
-          "totalPnl": -0.5672547236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
-    {
-      "id": "rep_1792400194462_iqkgy",
-      "timestamp": 1792400194462,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 33.33333333333333,
-          "count": 3,
-          "profitCount": 1,
-          "totalPnl": -0.5672547236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
-    {
-      "id": "rep_1792401082300_sxw33",
-      "timestamp": 1792401082300,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 33.33333333333333,
-          "count": 3,
-          "profitCount": 1,
-          "totalPnl": -0.5672547236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
-    {
-      "id": "rep_1792401998271_04w3r",
-      "timestamp": 1792401998271,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 33.33333333333333,
-          "count": 3,
-          "profitCount": 1,
-          "totalPnl": -0.5672547236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
     {
       "id": "rep_1792402949040_txjje",
       "timestamp": 1792402949040,
@@ -26176,6 +26818,198 @@
           "count": 36,
           "profitCount": 13,
           "totalPnl": -0.4232980843227717
+        }
+      }
+    },
+    {
+      "id": "rep_1796196640673_a6gn3",
+      "timestamp": 1796196640673,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 33.33333333333333,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 50,
+          "count": 2,
+          "profitCount": 1,
+          "totalPnl": 0.17329001029622515
+        },
+        "week": {
+          "winRate": 33.33333333333333,
+          "count": 3,
+          "profitCount": 1,
+          "totalPnl": 0.16544174893032343
+        },
+        "month": {
+          "winRate": 37.83783783783784,
+          "count": 37,
+          "profitCount": 14,
+          "totalPnl": -0.21624100885107367
+        }
+      }
+    },
+    {
+      "id": "rep_1796196813829_frpfm",
+      "timestamp": 1796196813829,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 33.33333333333333,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 50,
+          "count": 2,
+          "profitCount": 1,
+          "totalPnl": 0.17329001029622515
+        },
+        "week": {
+          "winRate": 33.33333333333333,
+          "count": 3,
+          "profitCount": 1,
+          "totalPnl": 0.16544174893032343
+        },
+        "month": {
+          "winRate": 37.83783783783784,
+          "count": 37,
+          "profitCount": 14,
+          "totalPnl": -0.21624100885107367
+        }
+      }
+    },
+    {
+      "id": "rep_1796203891792_rnbtf",
+      "timestamp": 1796203891792,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 60,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 75,
+          "count": 4,
+          "profitCount": 3,
+          "totalPnl": 0.19947639084010715
+        },
+        "week": {
+          "winRate": 60,
+          "count": 5,
+          "profitCount": 3,
+          "totalPnl": 0.19162812947420543
+        },
+        "month": {
+          "winRate": 41.02564102564102,
+          "count": 39,
+          "profitCount": 16,
+          "totalPnl": -0.19005462830719166
+        }
+      }
+    },
+    {
+      "id": "rep_1796204056003_i06qs",
+      "timestamp": 1796204056003,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 60,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 75,
+          "count": 4,
+          "profitCount": 3,
+          "totalPnl": 0.19947639084010715
+        },
+        "week": {
+          "winRate": 60,
+          "count": 5,
+          "profitCount": 3,
+          "totalPnl": 0.19162812947420543
+        },
+        "month": {
+          "winRate": 41.02564102564102,
+          "count": 39,
+          "profitCount": 16,
+          "totalPnl": -0.19005462830719166
+        }
+      }
+    },
+    {
+      "id": "rep_1796204956213_rlc28",
+      "timestamp": 1796204956213,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 60,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 75,
+          "count": 4,
+          "profitCount": 3,
+          "totalPnl": 0.19947639084010715
+        },
+        "week": {
+          "winRate": 60,
+          "count": 5,
+          "profitCount": 3,
+          "totalPnl": 0.19162812947420543
+        },
+        "month": {
+          "winRate": 41.02564102564102,
+          "count": 39,
+          "profitCount": 16,
+          "totalPnl": -0.19005462830719166
+        }
+      }
+    },
+    {
+      "id": "rep_1796205856037_c2yod",
+      "timestamp": 1796205856037,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 60,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 75,
+          "count": 4,
+          "profitCount": 3,
+          "totalPnl": 0.19947639084010715
+        },
+        "week": {
+          "winRate": 60,
+          "count": 5,
+          "profitCount": 3,
+          "totalPnl": 0.19162812947420543
+        },
+        "month": {
+          "winRate": 41.02564102564102,
+          "count": 39,
+          "profitCount": 16,
+          "totalPnl": -0.19005462830719166
         }
       }
     }

@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import zlib from 'zlib';
 import crypto from 'crypto';
 import { bootstrapExpectancyCI95 } from '../server/services/learningCells.ts';
 import {
@@ -11,7 +10,7 @@ import {
 } from '../server/services/structuralExitLevels.ts';
 import { evaluateExitPolicy } from '../server/services/exitPolicy.ts';
 import { buildExitPolicyConfig } from '../server/services/virtualTradeEngine.ts';
-import { FIXED_20_COINS, type WeexHistoryManifest } from './fetchWeexHistory.ts';
+import { FIXED_20_COINS, type WeexHistoryManifest, type ManifestCoinEntry } from './fetchWeexHistory.ts';
 
 type Bar = [number, number, number, number, number, number]; // [ts, o, h, l, c, v]
 
@@ -47,6 +46,7 @@ interface SimulatedTrade {
 const WEEX_HISTORY_DIR = path.resolve(process.cwd(), 'data', 'weex_history');
 const MANIFEST_PATH = path.join(WEEX_HISTORY_DIR, 'manifest.json');
 const PREREG_V2_MD_PATH = path.resolve(process.cwd(), 'reports', 'EDGE_SEARCH_PREREG_V2.md');
+const PREREG_V2_FREEZE_MD_PATH = path.resolve(process.cwd(), 'reports', 'EDGE_SEARCH_PREREG_V2_FREEZE.md');
 const REPORT_V2_JSON_PATH = path.resolve(process.cwd(), 'reports', 'edge_search_m2_v2_results.json');
 
 const MS_15M = 15 * 60 * 1000;
@@ -88,22 +88,112 @@ function verifyPreregHashes(): {
     throw new Error(`Missing preregistration file: ${PREREG_V2_MD_PATH}`);
   }
   const md = fs.readFileSync(PREREG_V2_MD_PATH, 'utf8');
-  const rowRegex = /^\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{16})`\s*\|/gim;
+  const rowRegex = /^\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{16,64})`\s*\|/gim;
+  const checked: Array<{ file: string; expected: string; actual: string; match: boolean }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = rowRegex.exec(md)) !== null) {
+    const relFile = m[1].trim();
+    if (relFile === 'data/weex_history/manifest.json') continue;
+    const expected = m[2].trim().toLowerCase();
+    const absPath = path.resolve(process.cwd(), relFile);
+    const actualFull = fs.existsSync(absPath) ? sha256Full(absPath) : 'MISSING';
+    const actual = actualFull === 'MISSING' ? 'MISSING' : actualFull.slice(0, expected.length);
+    checked.push({ file: relFile, expected, actual, match: actual === expected });
+  }
+  const ok = checked.length >= 11 && checked.every((c) => c.match);
+  return { ok, checked };
+}
+
+function verifyFreezeDocument(
+  preregHashesOk: boolean,
+  manifest: WeexHistoryManifest,
+  coinData: Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean; fileCount: number }>,
+  csvShaMismatches: number
+): {
+  freezePresent: boolean;
+  freezeDataStatus: 'FROZEN' | 'NOT_FROZEN' | 'MISSING';
+  freezeHashesOk: boolean;
+  freezeHashesChecked: number;
+  freezeHashMismatches: Array<{ file: string; expected: string; actual: string }>;
+  fixed20CompleteCount: number;
+  fixed20IncompleteCoins: string[];
+  readyToRun: boolean;
+} {
+  const fixed20IncompleteCoins: string[] = [];
+  let fixed20CompleteCount = 0;
+
+  for (const coin of FIXED_20_COINS) {
+    const entry: ManifestCoinEntry | undefined = manifest.coins?.[coin];
+    const loaded = coinData.get(coin);
+    const maxGap = entry?.gaps?.length ? Math.max(...entry.gaps.map((g) => g.missingCount)) : 0;
+    const isComplete =
+      Boolean(entry) &&
+      Boolean(loaded) &&
+      loaded!.shaOk &&
+      entry!.eligible !== false &&
+      (entry!.historyDays ?? 0) >= (manifest.minHistoryDays ?? 90) &&
+      maxGap <= 2;
+    if (isComplete) fixed20CompleteCount++;
+    else fixed20IncompleteCoins.push(coin);
+  }
+
+  if (!fs.existsSync(PREREG_V2_FREEZE_MD_PATH)) {
+    return {
+      freezePresent: false,
+      freezeDataStatus: 'MISSING',
+      freezeHashesOk: false,
+      freezeHashesChecked: 0,
+      freezeHashMismatches: [],
+      fixed20CompleteCount,
+      fixed20IncompleteCoins,
+      readyToRun: false
+    };
+  }
+
+  const md = fs.readFileSync(PREREG_V2_FREEZE_MD_PATH, 'utf8');
+  const statusMatch = md.match(/Статус\s+данных:\s*`?(FROZEN|IN_PROGRESS|DRAFT)`?/i);
+  const freezeDataStatus = statusMatch && statusMatch[1].toUpperCase() === 'FROZEN' ? 'FROZEN' : 'NOT_FROZEN';
+
+  const rowRegex = /^\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{16,64})`\s*\|/gim;
   const checked: Array<{ file: string; expected: string; actual: string; match: boolean }> = [];
   let m: RegExpExecArray | null;
   while ((m = rowRegex.exec(md)) !== null) {
     const relFile = m[1].trim();
     const expected = m[2].trim().toLowerCase();
     const absPath = path.resolve(process.cwd(), relFile);
-    const actual = fs.existsSync(absPath) ? sha256Hex16(absPath) : 'MISSING';
+    const actualFull = fs.existsSync(absPath) ? sha256Full(absPath) : 'MISSING';
+    const actual = actualFull === 'MISSING' ? 'MISSING' : actualFull.slice(0, expected.length);
     checked.push({ file: relFile, expected, actual, match: actual === expected });
   }
-  const ok = checked.length >= 10 && checked.every((c) => c.match);
-  return { ok, checked };
+
+  const hasManifestHash = checked.some((c) => c.file === 'data/weex_history/manifest.json' && c.match);
+  const freezeHashesOk = checked.length >= 12 && hasManifestHash && checked.every((c) => c.match);
+  const freezeHashMismatches = checked
+    .filter((c) => !c.match)
+    .map(({ file, expected, actual }) => ({ file, expected, actual }));
+
+  const readyToRun =
+    preregHashesOk &&
+    freezeDataStatus === 'FROZEN' &&
+    freezeHashesOk &&
+    csvShaMismatches === 0 &&
+    coinData.size > 0 &&
+    fixed20CompleteCount === FIXED_20_COINS.length;
+
+  return {
+    freezePresent: true,
+    freezeDataStatus,
+    freezeHashesOk,
+    freezeHashesChecked: checked.length,
+    freezeHashMismatches,
+    fixed20CompleteCount,
+    fixed20IncompleteCoins,
+    readyToRun
+  };
 }
 
-function parseCsvGzBars(filePath: string): Bar[] {
-  const raw = zlib.gunzipSync(fs.readFileSync(filePath)).toString('utf8');
+function parseCsvBars(filePath: string): Bar[] {
+  const raw = fs.readFileSync(filePath, 'utf8');
   const lines = raw.split(/\r?\n/);
   const bars: Bar[] = [];
   for (let i = 1; i < lines.length; i++) {
@@ -126,8 +216,10 @@ function parseCsvGzBars(filePath: string): Bar[] {
 
 function loadWeexHistoryFromManifest(): {
   manifest: WeexHistoryManifest;
-  coinData: Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean }>;
+  coinData: Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean; fileCount: number }>;
   local1mByCoin: Map<string, Bar[]>;
+  excludedCount: number;
+  monthlyCsvFilesCount: number;
 } {
   if (!fs.existsSync(MANIFEST_PATH)) {
     throw new Error(`WEEX manifest missing at ${MANIFEST_PATH}. Run scripts/fetchWeexHistory.ts first.`);
@@ -137,25 +229,64 @@ function loadWeexHistoryFromManifest(): {
     throw new Error(`Manifest source must be 'weex', got '${manifest.source}'`);
   }
 
-  const coinData = new Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean }>();
+  const excludedSet = new Set((manifest.excludedCoins || []).map((e) => e.coin));
+  const minDays = Number(manifest.minHistoryDays || 90);
+  const coinData = new Map<string, { source: 'weex'; symbol: string; bars: Bar[]; shaOk: boolean; fileCount: number }>();
   const local1mByCoin = new Map<string, Bar[]>();
+  let monthlyCsvFilesCount = 0;
 
   for (const [coin, entry] of Object.entries(manifest.coins || {})) {
-    const filePath = path.join(WEEX_HISTORY_DIR, entry.file);
-    if (!fs.existsSync(filePath)) continue;
-    const actualSha = sha256Full(filePath);
-    const shaOk = actualSha === entry.sha256;
-    const bars = parseCsvGzBars(filePath);
-    if (bars.length > 0) {
-      coinData.set(coin, { source: 'weex', symbol: entry.weexSymbol, bars, shaOk });
+    if (excludedSet.has(coin) || entry.eligible === false || (typeof entry.historyDays === 'number' && entry.historyDays < minDays)) {
+      continue;
     }
-    const local1mPath = path.join(WEEX_HISTORY_DIR, `${coin}_1m.csv.gz`);
-    if (fs.existsSync(local1mPath)) {
-      local1mByCoin.set(coin, parseCsvGzBars(local1mPath));
+    const files = Array.isArray(entry.files) ? entry.files : [];
+    if (files.length === 0) continue;
+
+    let allFilesOk = true;
+    const dedup = new Map<number, Bar>();
+    for (const mf of files) {
+      const filePath = path.join(WEEX_HISTORY_DIR, mf.file);
+      if (!fs.existsSync(filePath)) {
+        allFilesOk = false;
+        continue;
+      }
+      monthlyCsvFilesCount++;
+      const actualSha = sha256Full(filePath);
+      if (actualSha !== mf.sha256) {
+        allFilesOk = false;
+      }
+      for (const b of parseCsvBars(filePath)) {
+        dedup.set(b[0], b);
+      }
+    }
+
+    const bars = Array.from(dedup.values()).sort((a, b) => a[0] - b[0]);
+    if (bars.length > 0) {
+      coinData.set(coin, { source: 'weex', symbol: entry.weexSymbol, bars, shaOk: allFilesOk, fileCount: files.length });
+    }
+
+    const local1mDir = path.join(WEEX_HISTORY_DIR, coin, '1m');
+    if (fs.existsSync(local1mDir) && fs.statSync(local1mDir).isDirectory()) {
+      const m1Files = fs.readdirSync(local1mDir).filter((f) => f.endsWith('.csv')).sort();
+      const m1Dedup = new Map<number, Bar>();
+      for (const f of m1Files) {
+        for (const b of parseCsvBars(path.join(local1mDir, f))) {
+          m1Dedup.set(b[0], b);
+        }
+      }
+      if (m1Dedup.size > 0) {
+        local1mByCoin.set(coin, Array.from(m1Dedup.values()).sort((a, b) => a[0] - b[0]));
+      }
     }
   }
 
-  return { manifest, coinData, local1mByCoin };
+  return {
+    manifest,
+    coinData,
+    local1mByCoin,
+    excludedCount: excludedSet.size,
+    monthlyCsvFilesCount
+  };
 }
 
 // Indicator helpers (causal: strictly using data <= index i)
@@ -789,25 +920,28 @@ async function main() {
   const startWall = Date.now();
 
   const hashCheck = verifyPreregHashes();
-  const { manifest, coinData, local1mByCoin } = loadWeexHistoryFromManifest();
+  const { manifest, coinData, local1mByCoin, excludedCount, monthlyCsvFilesCount } = loadWeexHistoryFromManifest();
   const allCoins = Array.from(coinData.keys());
   const fixed20Loaded = FIXED_20_COINS.filter((c) => coinData.has(c));
   const top30Loaded = (manifest.top30Selected || []).filter((c) => coinData.has(c));
 
-  if (isDryCheck) {
-    let totalBars = 0;
-    let totalMissing = 0;
-    let totalGaps = 0;
-    let shaMismatches = 0;
-    for (const [coin, data] of coinData.entries()) {
-      totalBars += data.bars.length;
-      if (!data.shaOk) shaMismatches++;
-      const entry = manifest.coins[coin];
-      if (entry) {
-        totalMissing += entry.missingBars || 0;
-        totalGaps += entry.gaps?.length || 0;
-      }
+  let totalBars = 0;
+  let totalMissing = 0;
+  let totalGaps = 0;
+  let shaMismatches = 0;
+  for (const [coin, data] of coinData.entries()) {
+    totalBars += data.bars.length;
+    if (!data.shaOk) shaMismatches++;
+    const entry = manifest.coins[coin];
+    if (entry) {
+      totalMissing += entry.missingBars || 0;
+      totalGaps += entry.gaps?.length || 0;
     }
+  }
+
+  const freezeCheck = verifyFreezeDocument(hashCheck.ok, manifest, coinData, shaMismatches);
+
+  if (isDryCheck) {
     const report = {
       mode: 'DRY_CHECK_ONLY',
       source: manifest.source,
@@ -817,19 +951,29 @@ async function main() {
       preregHashesOk: hashCheck.ok,
       preregHashesChecked: hashCheck.checked.length,
       preregHashMismatches: hashCheck.checked.filter((c) => !c.match),
+      freezePresent: freezeCheck.freezePresent,
+      freezeDataStatus: freezeCheck.freezeDataStatus,
+      freezeHashesOk: freezeCheck.freezeHashesOk,
+      freezeHashesChecked: freezeCheck.freezeHashesChecked,
+      freezeHashMismatches: freezeCheck.freezeHashMismatches,
+      readyToRun: freezeCheck.readyToRun,
       manifestCoinsCount: Object.keys(manifest.coins || {}).length,
+      excludedCoinsCount: excludedCount,
       loadedCoinsCount: coinData.size,
       fixed20LoadedCount: fixed20Loaded.length,
+      fixed20CompleteCount: freezeCheck.fixed20CompleteCount,
+      fixed20IncompleteCoins: freezeCheck.fixed20IncompleteCoins,
       top30LoadedCount: top30Loaded.length,
+      monthlyCsvFilesCount,
       totalBarsLoaded: totalBars,
       totalMissingBarsReported: totalMissing,
       totalGapSegmentsReported: totalGaps,
-      gzSha256Mismatches: shaMismatches,
+      csvSha256Mismatches: shaMismatches,
       local1mCoinsCount: local1mByCoin.size,
       ambiguous15mBarPolicy: manifest.ambiguous15mBarPolicy
     };
     console.log('[M2 V2 DRY-CHECK]', JSON.stringify(report, null, 2));
-    if (!hashCheck.ok || shaMismatches > 0 || coinData.size === 0) {
+    if (!hashCheck.ok || shaMismatches > 0) {
       process.exit(1);
     }
     process.exit(0);
@@ -837,6 +981,13 @@ async function main() {
 
   if (!hashCheck.ok) {
     throw new Error(`Preregistration SHA-256 mismatch detected: ${JSON.stringify(hashCheck.checked.filter((c) => !c.match))}`);
+  }
+  if (!freezeCheck.readyToRun) {
+    throw new Error(
+      `M2 v2 run blocked: readyToRun=false (freezePresent=${freezeCheck.freezePresent}, ` +
+        `freezeDataStatus=${freezeCheck.freezeDataStatus}, freezeHashesOk=${freezeCheck.freezeHashesOk}, ` +
+        `fixed20Complete=${freezeCheck.fixed20CompleteCount}/${FIXED_20_COINS.length}, csvShaMismatches=${shaMismatches}).`
+    );
   }
 
   const featuresMap = new Map<string, CoinFeatureSeries>();
