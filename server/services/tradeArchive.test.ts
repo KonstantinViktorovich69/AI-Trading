@@ -117,6 +117,60 @@ describe('tradeArchive', () => {
       consoleErrorSpy.mockRestore();
       spyAppend.mockRestore();
     });
+
+    it('prepends \\n when appending to a non-empty file without trailing newline and preserves normal/empty files', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-append-'));
+      try {
+        // Case 1: existing 1-line file WITHOUT trailing \n + append 2 records => 3 valid lines
+        const noNlPath = path.join(tmpDir, 'no_trailing_nl.jsonl');
+        fs.writeFileSync(noNlPath, JSON.stringify({ id: 'BASE-1', status: 'CLOSED' }), 'utf8');
+        appendTradesToArchive(
+          [
+            { id: 'NEW-1', status: 'CLOSED' },
+            { id: 'NEW-2', status: 'CLOSED' }
+          ],
+          noNlPath
+        );
+
+        // Case 2: existing 1-line file WITH trailing \n + append 2 records => 3 valid lines
+        const withNlPath = path.join(tmpDir, 'with_trailing_nl.jsonl');
+        fs.writeFileSync(withNlPath, JSON.stringify({ id: 'BASE-2', status: 'CLOSED' }) + '\n', 'utf8');
+        appendTradesToArchive(
+          [
+            { id: 'NEW-3', status: 'CLOSED' },
+            { id: 'NEW-4', status: 'CLOSED' }
+          ],
+          withNlPath
+        );
+
+        // Case 3: empty file (0 bytes) + append 2 records => 2 valid lines, no leading blank line
+        const emptyPath = path.join(tmpDir, 'empty.jsonl');
+        fs.writeFileSync(emptyPath, '', 'utf8');
+        appendTradesToArchive(
+          [
+            { id: 'NEW-5', status: 'CLOSED' },
+            { id: 'NEW-6', status: 'CLOSED' }
+          ],
+          emptyPath
+        );
+
+        await new Promise((r) => setTimeout(r, 50));
+
+        const parsedNoNl = readArchivedTrades(noNlPath);
+        expect(parsedNoNl.map((t) => t.id)).toEqual(['BASE-1', 'NEW-1', 'NEW-2']);
+        expect(fs.readFileSync(noNlPath, 'utf8').endsWith('\n')).toBe(true);
+
+        const parsedWithNl = readArchivedTrades(withNlPath);
+        expect(parsedWithNl.map((t) => t.id)).toEqual(['BASE-2', 'NEW-3', 'NEW-4']);
+        expect(fs.readFileSync(withNlPath, 'utf8')).not.toContain('\n\n');
+
+        const parsedEmpty = readArchivedTrades(emptyPath);
+        expect(parsedEmpty.map((t) => t.id)).toEqual(['NEW-5', 'NEW-6']);
+        expect(fs.readFileSync(emptyPath, 'utf8').startsWith('\n')).toBe(false);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('readArchivedTrades, mergeTradesWithArchive, resolveEvidenceTrades', () => {

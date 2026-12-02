@@ -32,3 +32,5 @@ data/backups/_persistence_probe_copy.json
 data/real_risk_state.json
 public/assets/aistudio/Paste_*
 public/assets/aistudio/*.jsonl
+public/assets/aistudio/gemini_prompt_*
+

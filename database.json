@@ -4,11 +4,11 @@
       "virtualBalance": 69.85,
       "startOfDayBalance": 69.61,
       "lastResetDate": "2026-12-02",
-      "startOfWeekBalance": 61.42,
+      "startOfWeekBalance": 69.85,
       "lastWeekCheckTime": 1790150445705,
       "userId": "polyakovats3110@gmail.com",
-      "updatedAt": 1796203889039,
-      "virtualEquity": 69.82,
+      "updatedAt": 1796207209321,
+      "virtualEquity": 69.85,
       "uiStatsResetTimestamp": 1791122286530
     },
     "globalConfig": {
@@ -24344,15 +24344,6 @@
   ],
   "agentExchangeLogs": [
     {
-      "id": "el_1792399277784_k2633",
-      "timestamp": 1792399277784,
-      "fromAgent": "ARCHIVIST",
-      "toAgent": "ALL",
-      "message": "Оптимизирована база знаний.",
-      "details": "Проведена программная дедупликация авто-правил.",
-      "type": "success"
-    },
-    {
       "id": "el_1792399277784_f3go7",
       "timestamp": 1792399277784,
       "fromAgent": "EXPERT",
@@ -25242,11 +25233,20 @@
       "message": "Ретроспективное совещание завершено",
       "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
       "type": "success"
+    },
+    {
+      "id": "el_1796207387506_mz5kf",
+      "timestamp": 1796207387506,
+      "fromAgent": "RETROSPECTIVE",
+      "toAgent": "ALL",
+      "message": "Ретроспективное совещание завершено",
+      "details": "Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.",
+      "type": "success"
     }
   ],
   "aiCommitteeHistory": [],
-  "stateRevision": 1296164,
-  "updatedAt": 1796205856103,
+  "stateRevision": 1296168,
+  "updatedAt": 1796207387589,
   "aiExpertTraderInstructionsHistory": [
     {
       "id": "inst_1792223010329_4wtk3",
@@ -25390,44 +25390,12 @@
     }
   ],
   "optimizerSummary": {
-    "timestamp": 1796205856037,
+    "timestamp": 1796207387507,
     "winRate": 0,
     "summary": "ИИ недоступен, ретроспектива пропущена",
     "expertModifications": ""
   },
   "aiPerformanceReports": [
-    {
-      "id": "rep_1792402949040_txjje",
-      "timestamp": 1792402949040,
-      "analyzedTradesCount": 15,
-      "winRateBefore": 28.26086956521739,
-      "winRateAfter": 52.5,
-      "archivedRulesCount": 0,
-      "archivedRulesList": [],
-      "optimizedLogicSummary": "Плановая квант-оптимизация параметров входа и спреда",
-      "impactAssessment": "Сохранение устойчивости торговых показателей",
-      "historicalSelfReview": "Стабильное поддержание винрейта на интервале",
-      "stats": {
-        "day": {
-          "winRate": 33.33333333333333,
-          "count": 3,
-          "profitCount": 1,
-          "totalPnl": -0.5672547236118122
-        },
-        "week": {
-          "winRate": 28.26086956521739,
-          "count": 46,
-          "profitCount": 13,
-          "totalPnl": -5.507478248684062
-        },
-        "month": {
-          "winRate": 33.75,
-          "count": 400,
-          "profitCount": 135,
-          "totalPnl": -26.572040982544287
-        }
-      }
-    },
     {
       "id": "rep_1792403862575_x0xnb",
       "timestamp": 1792403862575,
@@ -26984,6 +26952,38 @@
     {
       "id": "rep_1796205856037_c2yod",
       "timestamp": 1796205856037,
+      "analyzedTradesCount": 15,
+      "winRateBefore": 60,
+      "winRateAfter": 0,
+      "archivedRulesCount": 0,
+      "archivedRulesList": [],
+      "optimizedLogicSummary": "Оптимизация пропущена из-за недоступности ИИ",
+      "impactAssessment": "Нейтрально",
+      "historicalSelfReview": "Пропущено",
+      "stats": {
+        "day": {
+          "winRate": 75,
+          "count": 4,
+          "profitCount": 3,
+          "totalPnl": 0.19947639084010715
+        },
+        "week": {
+          "winRate": 60,
+          "count": 5,
+          "profitCount": 3,
+          "totalPnl": 0.19162812947420543
+        },
+        "month": {
+          "winRate": 41.02564102564102,
+          "count": 39,
+          "profitCount": 16,
+          "totalPnl": -0.19005462830719166
+        }
+      }
+    },
+    {
+      "id": "rep_1796207387507_901z5",
+      "timestamp": 1796207387507,
       "analyzedTradesCount": 15,
       "winRateBefore": 60,
       "winRateAfter": 0,

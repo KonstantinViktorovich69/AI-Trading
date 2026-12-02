@@ -48,7 +48,7 @@ export function partitionTradesForArchive(trades: any[], retentionDays: number =
 /**
  * Non-blocking fire-and-forget append of trades to JSON Lines archive file (data/trades-archive.jsonl).
  */
-export function appendTradesToArchive(entries: any[]): void {
+export function appendTradesToArchive(entries: any[], archiveFilePath: string = ARCHIVE_FILE_PATH): void {
   if (!Array.isArray(entries) || entries.length === 0) {
     return;
   }
@@ -56,10 +56,33 @@ export function appendTradesToArchive(entries: any[]): void {
   // Fire-and-forget async execution without blocking caller
   (async () => {
     try {
-      const dir = path.dirname(ARCHIVE_FILE_PATH);
+      const dir = path.dirname(archiveFilePath);
       await fs.promises.mkdir(dir, { recursive: true });
+
+      let needsLeadingNewline = false;
+      try {
+        const stat = await fs.promises.stat(archiveFilePath);
+        if (stat.size > 0) {
+          const fh = await fs.promises.open(archiveFilePath, 'r');
+          try {
+            const lastByte = Buffer.alloc(1);
+            const { bytesRead } = await fh.read(lastByte, 0, 1, stat.size - 1);
+            if (bytesRead === 1 && lastByte[0] !== 0x0a) {
+              needsLeadingNewline = true;
+            }
+          } finally {
+            await fh.close();
+          }
+        }
+      } catch (statErr: any) {
+        if (statErr?.code !== 'ENOENT') {
+          throw statErr;
+        }
+      }
+
       const lines = entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
-      await fs.promises.appendFile(ARCHIVE_FILE_PATH, lines, 'utf8');
+      const payload = needsLeadingNewline ? '\n' + lines : lines;
+      await fs.promises.appendFile(archiveFilePath, payload, 'utf8');
     } catch (err) {
       console.error('[TRADE-ARCHIVE ERROR] Failed to append trades to archive:', err);
     }
