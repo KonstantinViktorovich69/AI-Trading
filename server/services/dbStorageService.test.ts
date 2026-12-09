@@ -1,5 +1,10 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { readLocalDB, writeLocalDB, getCachedDB, flushDB, requestDBSave, saveTradeToDB, saveKnowledgeToDB, deleteKnowledgeFromDB, saveBalanceToDB, type DbStorageContext } from './dbStorageService.ts';
+import { AtomicStateStore } from '../atomicDbSaver.ts';
+import { persistDecisionBundle } from './autoEntryCoordinator.ts';
 
 describe('dbStorageService', () => {
   let mockAtomicStore: any;
@@ -140,5 +145,111 @@ describe('dbStorageService', () => {
     expect(cachedData.settings.main.virtualBalance).toBe(650);
     expect(globalSettings.virtualBalance).toBe(650);
     expect(mockAtomicStore.saveState).toHaveBeenCalled();
+  });
+
+  it('E1: preserves disk decisionBundles (and paper logs) written after cache load when requestDBSave/flushDB saves stale cachedDB', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'db-e1-repro-'));
+    try {
+      const dbPath = path.join(tmpDir, 'database.json');
+      const realStore = new AtomicStateStore(dbPath);
+      await realStore.saveState({
+        settings: { main: { virtualBalance: 1000 } },
+        trades: [],
+        knowledge: [],
+        decisionBundles: [],
+        paperLedger: [],
+        paperIntentLog: [],
+        paperCloseLog: []
+      });
+
+      // Simulate stale in-memory cache loaded before functional disk writes
+      let staleCache: any = null;
+      const realCtx: DbStorageContext = {
+        ...mockContext,
+        getAtomicStore: () => realStore,
+        getCachedDBData: () => staleCache,
+        setCachedDBData: (d: any) => { staleCache = d; }
+      };
+
+      const initialCached = getCachedDB(realCtx);
+      expect(initialCached.decisionBundles).toHaveLength(0);
+
+      // Functional disk write occurs independently of staleCache
+      await persistDecisionBundle(realStore, {
+        correlationId: 'corr_e1_repro_1',
+        signalId: 'sig_e1_1',
+        proposedTradeId: 'TR-E1-1',
+        symbol: 'BTCUSDT:weex',
+        verdict: 'APPROVE',
+        timestamp: Date.now()
+      });
+
+      const afterBundleDisk = realStore.loadState<any>({});
+      expect(afterBundleDisk.decisionBundles).toHaveLength(1);
+
+      // Stale cachedDB gets a trade mutation and calls requestDBSave
+      staleCache.trades.push({
+        id: 'TR-E1-1',
+        symbol: 'BTCUSDT:weex',
+        side: 'SHORT',
+        amount: 50,
+        status: 'OPEN',
+        openTime: Date.now()
+      });
+
+      await requestDBSave(realCtx);
+
+      const finalDisk = realStore.loadState<any>({});
+      expect(finalDisk.trades.some((t: any) => t.id === 'TR-E1-1')).toBe(true);
+      expect(finalDisk.decisionBundles).toHaveLength(1);
+      expect(finalDisk.decisionBundles[0].correlationId).toBe('corr_e1_repro_1');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('E1: flushDB preserves disk-persisted paperLedger, paperIntentLog, paperCloseLog, and decisionBundles across stale cachedDB', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'db-e1-flush-'));
+    try {
+      const dbPath = path.join(tmpDir, 'database.json');
+      const realStore = new AtomicStateStore(dbPath);
+      await realStore.saveState({
+        settings: { main: { virtualBalance: 1000 } },
+        trades: [],
+        knowledge: [],
+        decisionBundles: [],
+        paperLedger: [],
+        paperIntentLog: [],
+        paperCloseLog: []
+      });
+
+      let staleCache: any = null;
+      const realCtx: DbStorageContext = {
+        ...mockContext,
+        getAtomicStore: () => realStore,
+        getCachedDBData: () => staleCache,
+        setCachedDBData: (d: any) => { staleCache = d; }
+      };
+
+      getCachedDB(realCtx);
+
+      await realStore.saveState((state: any) => {
+        state.decisionBundles = [{ correlationId: 'corr_flush_1', timestamp: Date.now() }];
+        state.paperLedger = [{ type: 'RESERVE_OPEN', tradeId: 'TR-F-1', margin: 50, balanceBefore: 1000, balanceAfter: 950 }];
+        state.paperIntentLog = [{ entryIntentId: 'intent_flush_1', tradeId: 'TR-F-1' }];
+        state.paperCloseLog = [{ closeEventId: 'close_flush_1', tradeId: 'TR-F-1' }];
+        return state;
+      });
+
+      await flushDB(realCtx);
+
+      const finalDisk = realStore.loadState<any>({});
+      expect(finalDisk.decisionBundles).toHaveLength(1);
+      expect(finalDisk.paperLedger).toHaveLength(1);
+      expect(finalDisk.paperIntentLog).toHaveLength(1);
+      expect(finalDisk.paperCloseLog).toHaveLength(1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

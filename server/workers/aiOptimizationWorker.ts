@@ -684,7 +684,7 @@ export function createAiOptimizationWorker(ctx: AiOptimizationWorkerContext) {
           ctx.logAgentExchange(conv.fromAgent, conv.toAgent, conv.message, conv.details, conv.type || 'info');
         }
       } else {
-        ctx.logAgentExchange('RETROSPECTIVE', 'ALL', 'Ретроспективное совещание завершено', 'Все агенты подтвердили стабильность торговых показателей и соответствие риск-лимитам.', 'success');
+        ctx.logAgentExchange('RETROSPECTIVE', 'ALL', 'Ретроспективное совещание завершено', 'Ретроспектива выполнена программно (ИИ недоступен или не вернул диалогов); агенты не привлекались', 'success');
       }
       
       if (Array.isArray(decision.rulesToArchive)) {

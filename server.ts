@@ -1613,7 +1613,9 @@ const aiContext: AiRoutesContext = {
   formatFuturesSymbol: (sym: string, ex: string) => formatFuturesSymbol(sym, ex),
   isWeexApiSupported: (sym: string) => isWeexApiSupported(sym),
   getGlobalRawOHLCV: () => GLOBAL_RAW_OHLCV,
-  getGlobalTrueOHLCV: () => GLOBAL_TRUE_OHLCV
+  getGlobalTrueOHLCV: () => GLOBAL_TRUE_OHLCV,
+  getCachedDB: () => getCachedDB(),
+  requestDBSave: () => requestDBSave()
 };
 
 const paperTradeContext = {

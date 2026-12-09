@@ -61,6 +61,8 @@ export interface AiRoutesContext {
   isWeexApiSupported?: (sym: string) => boolean;
   getGlobalRawOHLCV?: () => Record<string, Record<string, any[][]>>;
   getGlobalTrueOHLCV?: () => Record<string, any>;
+  getCachedDB?: () => any;
+  requestDBSave?: () => Promise<void> | void;
 }
 
 export function createAiRoutes(ctx: AiRoutesContext): Router {
@@ -257,6 +259,36 @@ export function createAiRoutes(ctx: AiRoutesContext): Router {
       if (!(response as any)?.isFallback) {
         const parsed = ctx.safeJsonParse(response.text, null);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          if (ctx.getCachedDB) {
+            try {
+              const dbData = ctx.getCachedDB();
+              if (dbData && typeof dbData === 'object') {
+                if (!Array.isArray(dbData.aiCommitteeHistory)) {
+                  dbData.aiCommitteeHistory = [];
+                }
+                const nowTs = Date.now();
+                for (const item of parsed) {
+                  if (!item || typeof item !== 'object') continue;
+                  dbData.aiCommitteeHistory.push({
+                    timestamp: nowTs,
+                    symbol: item.symbol || '',
+                    bullDecision: item.bullDecision || 'NEUTRAL',
+                    bearDecision: item.bearDecision || 'NEUTRAL',
+                    judgeDecision: item.judgeDecision || 'NEUTRAL',
+                    aiScore: typeof item.aiScore === 'number' ? item.aiScore : Number(item.aiScore || 0)
+                  });
+                }
+                if (dbData.aiCommitteeHistory.length > 500) {
+                  dbData.aiCommitteeHistory = dbData.aiCommitteeHistory.slice(-500);
+                }
+                if (ctx.requestDBSave) {
+                  await ctx.requestDBSave();
+                }
+              }
+            } catch (histErr) {
+              console.warn('[AI-COMMITTEE-HISTORY] Failed to persist committee history:', histErr);
+            }
+          }
           return res.json({ success: true, result: parsed, fallback: false });
         }
       }

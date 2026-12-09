@@ -5,6 +5,90 @@ import { processIncomingStateMessage } from './stateSync.ts';
 import { partitionTradesForArchive, appendTradesToArchive } from './tradeArchive.ts';
 import { getConfigVersion, getBuildId, PROCESS_STARTED_AT } from './buildInfo.ts';
 import { normalizeExchangeId, DEFAULT_EXCHANGE } from './activeExchange.ts';
+import { AtomicStateStore } from '../atomicDbSaver.ts';
+
+function mergeByKey(cacheArr: any[], diskArr: any[], keyFn: (item: any) => string | undefined, maxCap?: number): any[] {
+  const safeCache = Array.isArray(cacheArr) ? cacheArr : [];
+  const safeDisk = Array.isArray(diskArr) ? diskArr : [];
+  if (safeDisk.length === 0) return safeCache;
+  const mergedMap = new Map<string, any>();
+  const unkeyed: any[] = [];
+  for (const item of safeCache) {
+    if (!item || typeof item !== 'object') continue;
+    const k = keyFn(item);
+    if (k) mergedMap.set(k, item);
+    else unkeyed.push(item);
+  }
+  for (const item of safeDisk) {
+    if (!item || typeof item !== 'object') continue;
+    const k = keyFn(item);
+    if (k) mergedMap.set(k, item);
+    else unkeyed.push(item);
+  }
+  const combined = [...mergedMap.values(), ...unkeyed];
+  return typeof maxCap === 'number' && combined.length > maxCap ? combined.slice(-maxCap) : combined;
+}
+
+function mergeDiskOwnedFields(cachedData: any, diskState: any): any {
+  if (!diskState || typeof diskState !== 'object') return cachedData;
+  const merged = { ...cachedData };
+
+  if (Array.isArray(diskState.decisionBundles) && diskState.decisionBundles.length > 0) {
+    merged.decisionBundles = mergeByKey(
+      cachedData.decisionBundles,
+      diskState.decisionBundles,
+      (b: any) => (b?.correlationId ? String(b.correlationId) : undefined),
+      500
+    );
+    cachedData.decisionBundles = merged.decisionBundles;
+  }
+
+  if (Array.isArray(diskState.paperLedger) && diskState.paperLedger.length > 0) {
+    const cacheLen = Array.isArray(cachedData.paperLedger) ? cachedData.paperLedger.length : 0;
+    if (diskState.paperLedger.length >= cacheLen) {
+      merged.paperLedger = [...diskState.paperLedger];
+      cachedData.paperLedger = merged.paperLedger;
+    }
+  }
+
+  if (Array.isArray(diskState.paperIntentLog) && diskState.paperIntentLog.length > 0) {
+    merged.paperIntentLog = mergeByKey(
+      cachedData.paperIntentLog,
+      diskState.paperIntentLog,
+      (i: any) => (i?.entryIntentId ? String(i.entryIntentId) : (i?.tradeId ? String(i.tradeId) : undefined))
+    );
+    cachedData.paperIntentLog = merged.paperIntentLog;
+  }
+
+  if (Array.isArray(diskState.paperCloseLog) && diskState.paperCloseLog.length > 0) {
+    merged.paperCloseLog = mergeByKey(
+      cachedData.paperCloseLog,
+      diskState.paperCloseLog,
+      (c: any) => (c?.closeEventId ? String(c.closeEventId) : undefined)
+    );
+    cachedData.paperCloseLog = merged.paperCloseLog;
+  }
+
+  if (Array.isArray(diskState.history) && diskState.history.length > 0) {
+    merged.history = mergeByKey(
+      cachedData.history,
+      diskState.history,
+      (h: any) => (h?.id ? String(h.id) : undefined)
+    );
+    cachedData.history = merged.history;
+  }
+
+  return merged;
+}
+
+async function saveMergedViaStore(cachedData: any, atomicStore: { loadState: <T>(fallback: T) => T; saveState: (data: any) => Promise<any> }): Promise<any> {
+  if (atomicStore instanceof AtomicStateStore) {
+    return await atomicStore.saveState((diskState: any) => mergeDiskOwnedFields(cachedData, diskState));
+  }
+  const diskState = typeof atomicStore.loadState === 'function' ? atomicStore.loadState<any>({}) : null;
+  const payload = mergeDiskOwnedFields(cachedData, diskState);
+  return await atomicStore.saveState(payload);
+}
 
 export interface DbStorageContext {
   getAtomicStore: () => { loadState: <T>(fallback: T) => T; saveState: (data: any) => Promise<any>; getRevision: () => number };
@@ -49,8 +133,15 @@ export function readLocalDB(atomicStore: { loadState: <T>(fallback: T) => T }): 
   return atomicStore.loadState<any>({ settings: {}, trades: [], knowledge: [] });
 }
 
-export async function writeLocalDB(data: any, atomicStore: { saveState: (data: any) => Promise<any> }): Promise<any> {
+export async function writeLocalDB(data: any, atomicStore: { loadState?: <T>(fallback: T) => T; saveState: (data: any) => Promise<any> }): Promise<any> {
   try {
+    if (atomicStore instanceof AtomicStateStore && data && typeof data === 'object' && typeof data !== 'function') {
+      return await atomicStore.saveState((diskState: any) => mergeDiskOwnedFields(data, diskState));
+    }
+    if (data && typeof data === 'object' && typeof data !== 'function' && typeof atomicStore.loadState === 'function') {
+      const diskState = atomicStore.loadState<any>({});
+      return await atomicStore.saveState(mergeDiskOwnedFields(data, diskState));
+    }
     return await atomicStore.saveState(data);
   } catch (e) {
     console.error('[ATOMIC DB ERROR] Failed to write local DB via atomic store:', e);
@@ -123,14 +214,14 @@ export async function requestDBSave(ctx: DbStorageContext): Promise<void> {
       .slice(0, 500);
     cachedDBData.trades = [...active, ...closed];
   }
-  const saveRes = await ctx.getAtomicStore().saveState(cachedDBData);
+  const saveRes = await saveMergedViaStore(cachedDBData, ctx.getAtomicStore());
   const targetPath = saveRes?.filePath;
   let bytes = 0;
   if (targetPath && fs.existsSync(targetPath)) {
     try { bytes = fs.statSync(targetPath).size; } catch {}
   }
   const rev = saveRes?.stateRevision ?? ctx.getAtomicStore().getRevision();
-  console.log(`[DB SAVE] path=${targetPath || 'atomicStore'} trades=${Array.isArray(cachedDBData.trades) ? cachedDBData.trades.length : 0} bytes=${bytes} rev=${rev}`);
+  console.log(`[DB SAVE] path=${targetPath || 'atomicStore'} trades=${Array.isArray(cachedDBData.trades) ? cachedDBData.trades.length : 0} decisionBundles=${Array.isArray(cachedDBData.decisionBundles) ? cachedDBData.decisionBundles.length : 0} bytes=${bytes} rev=${rev}`);
 }
 
 export function withFirestoreTimeout<T>(promise: Promise<T>, ms: number, desc: string): Promise<T> {

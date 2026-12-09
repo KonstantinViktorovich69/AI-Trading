@@ -151,10 +151,40 @@ export function validateIntegrationWiring(
     errors.push('AST: Missing isRealTradingAllowed guard dominating real trading execution (Exchange sink called without preceding real-trading permission guard)');
   }
 
-  // 2b. Check for unawaited critical persistence calls
-  const unawaitedSaveRegex = /(?<!await\s+)(?:dbAtomicStore\.saveState|executePaperCapitalTransaction|executePaperTradeOpenTransaction|executePaperTradeCloseTransaction)\s*\(/g;
-  const unawaitedMatches = serverCode.match(unawaitedSaveRegex);
-  if (unawaitedMatches && unawaitedMatches.length > 0) {
+  // 2b. Check for unawaited critical persistence calls using AST
+  const criticalPersistenceCallees = new Set([
+    'dbAtomicStore.saveState',
+    'executePaperCapitalTransaction',
+    'executePaperTradeOpenTransaction',
+    'executePaperTradeCloseTransaction'
+  ]);
+  const unawaitedCriticalCalls: string[] = [];
+
+  function checkCriticalPersistenceNode(node: ts.Node) {
+    if (ts.isCallExpression(node)) {
+      const calleeText = node.expression.getText(sourceFile);
+      if (criticalPersistenceCallees.has(calleeText)) {
+        let current: ts.Node = node;
+        let parent: ts.Node | undefined = node.parent;
+        while (parent && ts.isParenthesizedExpression(parent)) {
+          current = parent;
+          parent = parent.parent;
+        }
+        const isAwaited = Boolean(parent && ts.isAwaitExpression(parent));
+        const isReturned = Boolean(parent && ts.isReturnStatement(parent));
+        const isArrowReturningPromise = Boolean(
+          parent && ts.isArrowFunction(parent) && parent.body === current
+        );
+        if (!isAwaited && !isReturned && !isArrowReturningPromise) {
+          unawaitedCriticalCalls.push(calleeText);
+        }
+      }
+    }
+    ts.forEachChild(node, checkCriticalPersistenceNode);
+  }
+  checkCriticalPersistenceNode(sourceFile);
+
+  if (unawaitedCriticalCalls.length > 0) {
     errors.push('AST: Unawaited critical state persistence call detected');
   } else {
     passedChecks.push('AST: All critical state persistence calls are awaited');

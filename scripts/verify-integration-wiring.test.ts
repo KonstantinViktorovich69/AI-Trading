@@ -153,6 +153,29 @@ describe('Integration Wiring AST Verifier', () => {
     expect(res.errors.some(e => e.includes('Unawaited critical state persistence call detected'))).toBe(true);
   });
 
+  it('allows returning-promise arrow wrapper properties for critical persistence calls (E4)', () => {
+    const arrowWrapperSnippet = validServerSnippet + `
+      const adapterPort = {
+        commitPaperCloseTx: (params: any) => executePaperTradeCloseTransaction(dbAtomicStore, params),
+        commitPaperOpenTx: (params: any) => executePaperTradeOpenTransaction(dbAtomicStore, params)
+      };
+    `;
+    const res = validateIntegrationWiring(arrowWrapperSnippet, validEnvSnippet, validPkgSnippet, validTestSnippet);
+    expect(res.success).toBe(true);
+    expect(res.errors).toHaveLength(0);
+  });
+
+  it('fails on real unawaited executePaperTradeCloseTransaction call inside async function (E4)', () => {
+    const unawaitedCloseSnippet = validServerSnippet + `
+      async function handleCloseWithoutAwait(params: any) {
+        executePaperTradeCloseTransaction(dbAtomicStore, params);
+      }
+    `;
+    const res = validateIntegrationWiring(unawaitedCloseSnippet, validEnvSnippet, validPkgSnippet, validTestSnippet);
+    expect(res.success).toBe(false);
+    expect(res.errors.some(e => e.includes('Unawaited critical state persistence call detected'))).toBe(true);
+  });
+
   it('fails when production-path test misses production handler import or call', () => {
     const badTestSnippet = `
       // Missing production handler imports and calls
