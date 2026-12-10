@@ -127,6 +127,8 @@ export interface GlobalSettings {
   realMaxDrawdownPct?: number;
   realPerTradeRiskPct?: number;
   evidenceRequiredExitLogicVersion?: number | null;
+  signalLedgerEnabled?: boolean;
+  signalLabelerEnabled?: boolean;
 }
 
 export function createDefaultGlobalSettings(instructions = DEFAULT_BASELINE_EXPERT_INSTRUCTIONS): GlobalSettings {

@@ -89,6 +89,8 @@ import { getAllLearningCells } from './server/services/learningCellService.ts';
 import { startPersistenceProbeTimer } from './server/services/persistenceProbe.ts';
 import { RealRiskGuard } from './server/services/realRiskGuard.ts';
 import { normalizeExchangeId } from './server/services/activeExchange.ts';
+import { observeSignalSnapshot, setSignalLedgerEnabledProvider } from './server/services/signalLedger.ts';
+import { startSignalOutcomeLabeler } from './server/services/signalOutcomeLabeler.ts';
 
 // Global error handlers with Sentry integration registered at the very start of lifecycle
 process.on('uncaughtException', (err) => {
@@ -1259,10 +1261,17 @@ if (isMainThread) {
   })();
 }
 
+setSignalLedgerEnabledProvider(() => (globalSettings as any)?.signalLedgerEnabled);
+
 // --- AUTOPILOT ENGINE SERVICE (STEP B DECOMPOSITION) ---
 const autopilotEngineService = new AutopilotEngineService({
   getGlobalSettings: () => globalSettings,
-  getCacheSignals: () => CACHE.signals,
+  getCacheSignals: () => {
+    try {
+      observeSignalSnapshot(CACHE.signals, { enabled: (globalSettings as any)?.signalLedgerEnabled });
+    } catch {}
+    return CACHE.signals;
+  },
   getVirtualTrades: () => virtualTrades,
   pushVirtualTrade: (trade: any) => {
     if (trade && trade.id) {
@@ -1843,6 +1852,14 @@ async function startServer() {
 
     backgroundSchedulerService.start();
     startPersistenceProbeTimer(60000, (globalThis as any).SERVER_START_TIME || Date.now());
+    try {
+      startSignalOutcomeLabeler({
+        getExchange: () => marketDataHubService.getExchangeInstance('weex'),
+        getEnabled: () => (globalSettings as any)?.signalLabelerEnabled
+      });
+    } catch (labelerErr) {
+      console.warn('[SERVER] Error starting signal outcome labeler:', labelerErr);
+    }
 
     if (globalSettings?.exchangeWsObserveOnly === true) {
       exchangeWsManager.startAll({ observeOnly: true });

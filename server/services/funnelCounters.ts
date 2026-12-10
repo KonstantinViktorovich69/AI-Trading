@@ -25,6 +25,13 @@ let funnelState: FunnelState = {
 
 let autoFlushTimer: NodeJS.Timeout | null = null;
 
+export type FunnelObserver = (stage: string, reason: string, symbol?: string) => void;
+let funnelObserver: FunnelObserver | null = null;
+
+export function setFunnelObserver(fn: FunnelObserver | null): void {
+  funnelObserver = fn;
+}
+
 function writeAtomicJson(filePath: string, data: any): void {
   try {
     const dir = path.dirname(filePath);
@@ -133,6 +140,12 @@ export function incFunnel(stage: string, reason: string, symbol?: string): void 
       if (funnelState.recentEvents.length > MAX_RECENT_EVENTS) {
         funnelState.recentEvents.splice(0, funnelState.recentEvents.length - MAX_RECENT_EVENTS);
       }
+    }
+
+    if (funnelObserver) {
+      try {
+        funnelObserver(stage, reason, symbol);
+      } catch {}
     }
   } catch {
     // Non-blocking telemetry

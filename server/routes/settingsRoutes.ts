@@ -35,7 +35,9 @@ const FORBIDDEN_AI_SETTINGS_KEYS = [
   'realStartingDepositUsd',
   'realMaxDrawdownPct',
   'realPerTradeRiskPct',
-  'evidenceRequiredExitLogicVersion'
+  'evidenceRequiredExitLogicVersion',
+  'signalLedgerEnabled',
+  'signalLabelerEnabled'
 ];
 
 export function sanitizeAiSettingsUpdate(updates: any, sourceLabel: string): any {
@@ -363,6 +365,12 @@ export function createSettingsRouter(ctx: SettingsRouterContext): Router {
         const v = Number(req.body.evidenceRequiredExitLogicVersion);
         if (Number.isFinite(v) && v >= 1) globalSettings.evidenceRequiredExitLogicVersion = Math.floor(v);
       }
+    }
+    if (req.body.signalLedgerEnabled !== undefined) {
+      globalSettings.signalLedgerEnabled = !!req.body.signalLedgerEnabled;
+    }
+    if (req.body.signalLabelerEnabled !== undefined) {
+      globalSettings.signalLabelerEnabled = !!req.body.signalLabelerEnabled;
     }
     if (req.body.disabledPatterns !== undefined && Array.isArray(req.body.disabledPatterns)) {
       const seenPatterns = new Set<string>();
