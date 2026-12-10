@@ -55,8 +55,8 @@ const USE_FIXED_UNIVERSE = process.argv.includes('--fixed-universe');
 
 const CACHE_DIR = path.resolve(process.cwd(), 'data', 'backtest_cache');
 const AMBIGUOUS_1M_SLICE_CACHE_FILE = path.join(CACHE_DIR, '1m_ambiguous_slices.json');
-const REPORT_JSON_OUT = path.resolve(process.cwd(), 'reports', 'diagnostics_2026-11-14', 'g7_backtest_summary.json');
-const REPORT_TXT_OUT = path.resolve(process.cwd(), 'reports', 'diagnostics_2026-11-14', 'g7_backtest_report.txt');
+const REPORT_JSON_OUT = path.resolve(process.cwd(), 'reports', process.argv.includes('--weex-history') ? 'diagnostics_2026-12-02' : 'diagnostics_2026-11-14', 'g7_backtest_summary.json');
+const REPORT_TXT_OUT = path.resolve(process.cwd(), 'reports', process.argv.includes('--weex-history') ? 'diagnostics_2026-12-02' : 'diagnostics_2026-11-14', 'g7_backtest_report.txt');
 
 const DAYS_15M = 180;
 const DAYS_1M = 60;
@@ -439,6 +439,72 @@ function loadAmbiguous1mSliceCache(): Record<string, Candle[]> {
 function saveAmbiguous1mSliceCache(cache: Record<string, Candle[]>) {
   if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
   fs.writeFileSync(AMBIGUOUS_1M_SLICE_CACHE_FILE, JSON.stringify(cache), 'utf8');
+}
+
+const USE_WEEX_HISTORY = process.argv.includes('--weex-history');
+const WEEX_HISTORY_DIR = path.resolve(process.cwd(), 'data', 'weex_history');
+const WEEX_HISTORY_MANIFEST_FILE = path.join(WEEX_HISTORY_DIR, 'manifest.json');
+
+interface WeexHistoryCoinMeta {
+  coin: string;
+  weexSymbol: string;
+  files?: Array<{ file: string; month?: string }>;
+}
+
+interface WeexHistoryManifest {
+  source: string;
+  windowStartIso?: string;
+  windowEndIso?: string;
+  fixed20Requested: string[];
+  top30Selected: string[];
+  coins: Record<string, WeexHistoryCoinMeta>;
+}
+
+function loadWeexHistoryManifest(): WeexHistoryManifest {
+  if (!fs.existsSync(WEEX_HISTORY_MANIFEST_FILE)) {
+    throw new Error(`WEEX history manifest not found: ${WEEX_HISTORY_MANIFEST_FILE}`);
+  }
+  return JSON.parse(fs.readFileSync(WEEX_HISTORY_MANIFEST_FILE, 'utf8')) as WeexHistoryManifest;
+}
+
+function loadWeexHistoryCandles15m(symbol: string, manifest: WeexHistoryManifest): Candle[] {
+  const coinEntry = Object.values(manifest.coins || {}).find(c => c.weexSymbol === symbol || c.coin === symbol);
+  if (!coinEntry) return [];
+
+  const relFiles =
+    Array.isArray(coinEntry.files) && coinEntry.files.length > 0
+      ? coinEntry.files.map(f => f.file)
+      : fs
+          .readdirSync(path.join(WEEX_HISTORY_DIR, coinEntry.coin))
+          .filter(f => /^\d{4}-\d{2}\.csv$/.test(f))
+          .sort()
+          .map(f => path.join(coinEntry.coin, f));
+
+  const byTime = new Map<number, Candle>();
+  for (const rel of relFiles) {
+    const absPath = path.join(WEEX_HISTORY_DIR, rel);
+    if (!fs.existsSync(absPath)) continue;
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const csvLines = raw.split(/\r?\n/);
+    for (let idx = 0; idx < csvLines.length; idx++) {
+      const line = csvLines[idx].trim();
+      if (!line || line.startsWith('ts,')) continue;
+      const parts = line.split(',');
+      if (parts.length < 6) continue;
+      const time = Number(parts[0]);
+      const open = Number(parts[1]);
+      const high = Number(parts[2]);
+      const low = Number(parts[3]);
+      const close = Number(parts[4]);
+      const volume = Number(parts[5]);
+      if (!Number.isFinite(time) || !(open > 0) || !(high > 0) || !(low > 0) || !(close > 0) || !Number.isFinite(volume)) {
+        continue;
+      }
+      byTime.set(time, { time, open, high, low, close, volume });
+    }
+  }
+
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }
 
 const EXIT_POLICY_SETTINGS: ExitPolicySettings = {
@@ -1355,9 +1421,22 @@ async function resolveAmbiguous1mSlices(
   unresolvedAmbiguousCount: number;
   slices: Record<string, Candle[]>;
 }> {
-  const slices = loadAmbiguous1mSliceCache();
   const trades15m = trades.filter(t => t.timeframe === '15m');
   const ambiguousTrades = trades15m.filter(t => t.encounteredAmbiguousBar && t.ambiguousBarTime !== null);
+
+  if (USE_WEEX_HISTORY) {
+    return {
+      ambiguous15mCount: ambiguousTrades.length,
+      ambiguous15mPct: trades15m.length > 0 ? (ambiguousTrades.length / trades15m.length) * 100 : 0,
+      fetchedNewSlices: 0,
+      resolvedBy1mSeriesCount: 0,
+      resolvedBy1mSliceCount: 0,
+      unresolvedAmbiguousCount: ambiguousTrades.length,
+      slices: {}
+    };
+  }
+
+  const slices = loadAmbiguous1mSliceCache();
 
   let fetchedNewSlices = 0;
   let resolvedBy1mSeriesCount = 0;
@@ -1460,13 +1539,28 @@ async function main() {
   log('SL / TP & ExitPolicy | Struct SL [1.0%,2.2%], TP4>=4.5%, minClose=6%, bypassTP=true, Trail 14%/3%, timeoutProfit 18h@6%, cost=0.16% | Fixed SL 2% / TP 3%, minClose=4%, bypassTP=false, Trail=false, cost=0.20% | Tested below in J1.4 Live Sensitivity');
   log('');
 
-  const universe = USE_FIXED_UNIVERSE
-    ? {
-        symbols: FIXED_CONTROL_SYMBOLS,
-        source: `fixed liquid control universe (${FIXED_CONTROL_SYMBOLS.length} symbols)`,
-        topDetails: FIXED_CONTROL_SYMBOLS.map(symbol => ({ symbol, quoteVolume: 0 }))
-      }
-    : await resolveTop30WeexSymbols(30);
+  const weexManifest = USE_WEEX_HISTORY ? loadWeexHistoryManifest() : null;
+  const mapCoinToWeexSymbol = (coin: string) => weexManifest?.coins?.[coin]?.weexSymbol || `${coin}USDT`;
+
+  const universe = USE_WEEX_HISTORY && weexManifest
+    ? USE_FIXED_UNIVERSE
+      ? {
+          symbols: weexManifest.fixed20Requested.map(mapCoinToWeexSymbol),
+          source: `offline data/weex_history/manifest.json fixed20Requested (${weexManifest.fixed20Requested.length} symbols)`,
+          topDetails: weexManifest.fixed20Requested.map(c => ({ symbol: mapCoinToWeexSymbol(c), quoteVolume: 0 }))
+        }
+      : {
+          symbols: weexManifest.top30Selected.map(mapCoinToWeexSymbol),
+          source: `offline data/weex_history/manifest.json top30Selected (${weexManifest.top30Selected.length} symbols)`,
+          topDetails: weexManifest.top30Selected.map(c => ({ symbol: mapCoinToWeexSymbol(c), quoteVolume: 0 }))
+        }
+    : USE_FIXED_UNIVERSE
+      ? {
+          symbols: FIXED_CONTROL_SYMBOLS,
+          source: `fixed liquid control universe (${FIXED_CONTROL_SYMBOLS.length} symbols)`,
+          topDetails: FIXED_CONTROL_SYMBOLS.map(symbol => ({ symbol, quoteVolume: 0 }))
+        }
+      : await resolveTop30WeexSymbols(30);
   log(`Universe (${universe.symbols.length}): ${universe.source}`);
   log(`Symbols: ${universe.symbols.join(', ')}`);
   log('');
@@ -1477,13 +1571,19 @@ async function main() {
 
   for (let i = 0; i < universe.symbols.length; i += 5) {
     const chunk = universe.symbols.slice(i, i + 5);
-    const loaded = await Promise.all(
-      chunk.map(async sym => {
-        const c15 = await loadOrDownloadCandles(sym, '15m', DAYS_15M, false);
-        const c1 = await loadOrDownloadCandles(sym, '1m', DAYS_1M, true);
-        return { sym, c15, c1 };
-      })
-    );
+    const loaded = USE_WEEX_HISTORY && weexManifest
+      ? chunk.map(sym => ({
+          sym,
+          c15: loadWeexHistoryCandles15m(sym, weexManifest),
+          c1: [] as Candle[]
+        }))
+      : await Promise.all(
+          chunk.map(async sym => {
+            const c15 = await loadOrDownloadCandles(sym, '15m', DAYS_15M, false);
+            const c1 = await loadOrDownloadCandles(sym, '1m', DAYS_1M, true);
+            return { sym, c15, c1 };
+          })
+        );
     for (const { sym, c15, c1 } of loaded) {
       if (c15.length < 150) {
         log(`[SKIP] ${sym}: only ${c15.length} 15m bars`);
@@ -1891,16 +1991,25 @@ async function main() {
   // J1.7: Fixed Control Universe (20 established liquid perpetuals, independent of current 24h turnover recency bias)
   let fixedControlComparison: any = null;
   if (!USE_FIXED_UNIVERSE) {
-    const missingFixed = FIXED_CONTROL_SYMBOLS.filter(s => !seriesBySym.has(s));
+    const controlSymbols = USE_WEEX_HISTORY && weexManifest
+      ? weexManifest.fixed20Requested.map(mapCoinToWeexSymbol)
+      : FIXED_CONTROL_SYMBOLS;
+    const missingFixed = controlSymbols.filter(s => !seriesBySym.has(s));
     for (let i = 0; i < missingFixed.length; i += 5) {
       const chunk = missingFixed.slice(i, i + 5);
-      const loaded = await Promise.all(
-        chunk.map(async sym => ({
-          sym,
-          c15: await loadOrDownloadCandles(sym, '15m', DAYS_15M, false),
-          c1: await loadOrDownloadCandles(sym, '1m', DAYS_1M, true)
-        }))
-      );
+      const loaded = USE_WEEX_HISTORY && weexManifest
+        ? chunk.map(sym => ({
+            sym,
+            c15: loadWeexHistoryCandles15m(sym, weexManifest),
+            c1: [] as Candle[]
+          }))
+        : await Promise.all(
+            chunk.map(async sym => ({
+              sym,
+              c15: await loadOrDownloadCandles(sym, '15m', DAYS_15M, false),
+              c1: await loadOrDownloadCandles(sym, '1m', DAYS_1M, true)
+            }))
+          );
       for (const { sym, c15, c1 } of loaded) {
         if (c15.length < 150) continue;
         seriesBySym.set(sym, {
@@ -1915,7 +2024,7 @@ async function main() {
     }
 
     const fixedTrades: SimTrade[] = [];
-    for (const sym of FIXED_CONTROL_SYMBOLS) {
+    for (const sym of controlSymbols) {
       const ser = seriesBySym.get(sym);
       if (!ser) continue;
       fixedTrades.push(...backtestPatternScanner(ser, '15m'));
@@ -1968,9 +2077,9 @@ async function main() {
       'LONG'
     );
 
-    const inLiveTop30 = FIXED_CONTROL_SYMBOLS.filter(s => seriesList.some(x => x.symbol === s));
+    const inLiveTop30 = controlSymbols.filter(s => seriesList.some(x => x.symbol === s));
     fixedControlComparison = {
-      controlSymbols: FIXED_CONTROL_SYMBOLS,
+      controlSymbols,
       overlapWithLiveTop30: inLiveTop30.length,
       scanner15mPooled: { n: fixedPooled.n, wrPct: Number(fixedPooled.winRatePct.toFixed(2)), meanNet020Pct: Number(fixedPooled.meanNet020Pct.toFixed(3)), ci95: [Number(fixedPooled.ci95[0].toFixed(3)), Number(fixedPooled.ci95[1].toFixed(3))] },
       scanner15mOosPooled: { n: fixedOosPooled.n, wrPct: Number(fixedOosPooled.winRatePct.toFixed(2)), meanNet020Pct: Number(fixedOosPooled.meanNet020Pct.toFixed(3)), ci95: [Number(fixedOosPooled.ci95[0].toFixed(3)), Number(fixedOosPooled.ci95[1].toFixed(3))] },
@@ -1979,7 +2088,7 @@ async function main() {
     };
 
     log('--- J1.7: FIXED CONTROL UNIVERSE COMPARISON (20 LIQUID MAJORS, NO 24H VOLUME SELECTION) ---');
-    log(`Control overlap with Live Top-30: ${inLiveTop30.length}/${FIXED_CONTROL_SYMBOLS.length} symbols`);
+    log(`Control overlap with Live Top-30: ${inLiveTop30.length}/${controlSymbols.length} symbols`);
     log(`  - Pooled marketSignalScanner (15m, n=${fixedPooled.n}): WR=${fixedPooled.winRatePct.toFixed(1)}%, MeanNet@0.20%=${fixedPooled.meanNet020Pct.toFixed(2)}% [${fixedPooled.ci95[0].toFixed(2)}%, ${fixedPooled.ci95[1].toFixed(2)}%]`);
     log(`  - OOS-40% marketSignalScanner (15m, n=${fixedOosPooled.n}): WR=${fixedOosPooled.winRatePct.toFixed(1)}%, MeanNet@0.20%=${fixedOosPooled.meanNet020Pct.toFixed(2)}% [${fixedOosPooled.ci95[0].toFixed(2)}%, ${fixedOosPooled.ci95[1].toFixed(2)}%]`);
     log(`  - OOS Volume Climax SHORT (control n=${fixedVolClimaxShortOos.n}): Base@0.20%=${fixedVolClimaxShortOos.baseMeanNet020Pct.toFixed(2)}% [${fixedVolClimaxShortOos.baseCi95[0].toFixed(2)}%, ${fixedVolClimaxShortOos.baseCi95[1].toFixed(2)}%] | Live@0.16%=${fixedVolClimaxShortOos.liveMeanNet016Pct.toFixed(2)}% [${fixedVolClimaxShortOos.liveCi95_016[0].toFixed(2)}%, ${fixedVolClimaxShortOos.liveCi95_016[1].toFixed(2)}%]`);

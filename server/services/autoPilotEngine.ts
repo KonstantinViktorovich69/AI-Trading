@@ -983,7 +983,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                     action: finalAiScore >= dynamicRequiredAutoScoreVirtual ? 'APPROVE' : 'NO_TRADE',
                     confidence: finalAiScore,
                     approved: finalAiScore >= dynamicRequiredAutoScoreVirtual,
-                    decisionSource: 'RULE_ENGINE',
+                    decisionSource: 'AI',
                     rationale: currentSig?.rationale || currentSig?.pattern || `High-conviction pattern detected (Score: ${finalAiScore}%)`,
                     createdAt: mainVirtualHunterTimestamp
                 };
@@ -1002,7 +1002,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                     action: isSameDirLimitReached || isVirtualLimitReached ? 'REJECT' : 'APPROVE',
                     confidence: 85,
                     approved: !isSameDirLimitReached && !isVirtualLimitReached,
-                    decisionSource: 'RULE_ENGINE',
+                    decisionSource: 'AI',
                     rationale: `Risk parameters within limits (Volatility: ${volatility}%, OB Imbalance: ${autoImbVal}%)`,
                     createdAt: mainVirtualHunterTimestamp
                 };
@@ -1247,7 +1247,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                 action: 'APPROVE',
                 confidence: Math.round(finalAiScore),
                 approved: true,
-                decisionSource: 'RULE_ENGINE',
+                decisionSource: 'AI',
                 rationale: `Hunter signal detected for real trade with score ${finalAiScore}`,
                 createdAt: Date.now()
             };
@@ -1660,7 +1660,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                     action: finalAiScore >= dynamicRequiredAutoScoreReal ? 'APPROVE' : 'NO_TRADE',
                                     confidence: finalAiScore,
                                     approved: finalAiScore >= dynamicRequiredAutoScoreReal,
-                                    decisionSource: 'RULE_ENGINE',
+                                    decisionSource: 'AI',
                                     rationale: currentSig?.rationale || currentSig?.pattern || `High-conviction real signal detected (Score: ${finalAiScore}%)`,
                                     createdAt: mainRealHunterTimestamp
                                 };
@@ -1677,7 +1677,7 @@ export async function runAutopilotAndVirtualTradeEntry(deps: AutoPilotEngineDepe
                                     action: isDailyLimitExceeded || isSameDirRealLimitReached || isRealLimitReached || isCircuitBreakerActive ? 'REJECT' : 'APPROVE',
                                     confidence: 90,
                                     approved: !isDailyLimitExceeded && !isSameDirRealLimitReached && !isRealLimitReached && !isCircuitBreakerActive,
-                                    decisionSource: 'RULE_ENGINE',
+                                    decisionSource: 'AI',
                                     rationale: `Real risk parameters within boundaries (Volatility: ${volatility}%, OB Imbalance: ${realImbVal}%)`,
                                     createdAt: mainRealHunterTimestamp
                                 };
