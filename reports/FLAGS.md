@@ -57,6 +57,7 @@
 | `SIGNAL_LABELER_DISABLED` | не задана (`undefined`) | **ENV** | При значении `'1'` или `'true'` отключает фоновый разметчик исходов (`signalOutcomeLabeler.ts`) | `server/services/signalOutcomeLabeler.ts:196-200` | Экспортировать `SIGNAL_LABELER_DISABLED=1` в окружении процесса |
 | `SIGNAL_LEDGER_DIR` | не задана (`data/signal_ledger`) | **ENV** | Переопределяет каталог хранения файлов `ledger-*.jsonl` и `outcomes-*.jsonl` | `server/services/signalLedger.ts:106-110` | Задать `SIGNAL_LEDGER_DIR=/путь` в окружении процесса |
 | `SIGNAL_LEDGER_MIN_SCORE` | не задана (`60`) | **ENV** | Минимальный порог `aiScore` для фиксации сигнала в `signalLedger` | `server/services/signalLedger.ts:6,92-104` | Задать `SIGNAL_LEDGER_MIN_SCORE=<число>` в окружении процесса |
+| `SIGNAL_LABELER_MAX_AGE_DAYS` | не задана (`10`) | **ENV** | Глубина сканирования файлов `ledger-YYYY-MM-DD.jsonl` в сутках для фонового разметчика (`LABELER_MAX_AGE_DAYS = 10`) | `server/services/signalOutcomeLabeler.ts:14,209-221` | Задать `SIGNAL_LABELER_MAX_AGE_DAYS=<дни>` в окружении процесса |
 | `ENABLE_REAL_TRADING` | не задана (`false`) | **ENV** | Жёсткий аппаратно-средовой рубильник реальных ордеров на бирже; без `'true'` роуты `/api/real-trade/*` и `executeRealOpenOnExchange` возвращают 403 | `server/routes/realTradeRoutes.ts:39,47,120`, `server.ts:360`, `server/routes/systemRoutes.ts:181` | Задать `ENABLE_REAL_TRADING=true` в окружении процесса |
 
 ---

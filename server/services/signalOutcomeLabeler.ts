@@ -11,6 +11,7 @@ export const LABELER_MAX_FETCH_WINDOW_MS = 47 * 60 * 60 * 1000;
 export const LABELER_MAX_SYMBOLS_PER_RUN = 6;
 export const LABELER_MAX_ATTEMPTS = 3;
 export const LABELER_STARTUP_LOOKBACK_DAYS = 3;
+export const LABELER_MAX_AGE_DAYS = 10;
 
 export interface HorizonOutcome {
   g: number;
@@ -33,6 +34,7 @@ export interface SignalOutcomeEntry {
 export interface LabelerRunOptions {
   dir?: string;
   now?: number;
+  maxAgeDays?: number;
   enabled?: boolean;
   disabledEnv?: string;
   isMainThread?: boolean;
@@ -206,7 +208,21 @@ function isLabelerActive(options?: LabelerRunOptions): boolean {
   return true;
 }
 
-export function loadRecentLabeledIds(dir: string, nowMs: number, lookbackDays = LABELER_STARTUP_LOOKBACK_DAYS): Set<string> {
+export function resolveLabelerMaxAgeDays(override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override >= 1) {
+    return Math.floor(override);
+  }
+  const raw = process.env.SIGNAL_LABELER_MAX_AGE_DAYS;
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      return Math.floor(parsed);
+    }
+  }
+  return LABELER_MAX_AGE_DAYS;
+}
+
+export function loadRecentLabeledIds(dir: string, _nowMs?: number, _lookbackDays?: number): Set<string> {
   let set = labeledIdsByDir.get(dir);
   if (!set) {
     set = new Set<string>();
@@ -219,11 +235,19 @@ export function loadRecentLabeledIds(dir: string, nowMs: number, lookbackDays = 
 
   try {
     if (!fs.existsSync(dir)) return set;
-    for (let d = 0; d <= lookbackDays; d++) {
-      const dateStr = utcDateString(nowMs - d * 24 * 3600 * 1000);
-      const outPath = path.join(dir, `outcomes-${dateStr}.jsonl`);
-      if (!fs.existsSync(outPath)) continue;
-      const raw = fs.readFileSync(outPath, 'utf8');
+    const outcomeFiles = fs
+      .readdirSync(dir)
+      .filter((f) => /^outcomes-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f))
+      .sort();
+
+    for (const fileName of outcomeFiles) {
+      const outPath = path.join(dir, fileName);
+      let raw = '';
+      try {
+        raw = fs.readFileSync(outPath, 'utf8');
+      } catch {
+        continue;
+      }
       for (const line of raw.split(/\r?\n/)) {
         if (!line) continue;
         try {
@@ -242,13 +266,23 @@ export function loadRecentLabeledIds(dir: string, nowMs: number, lookbackDays = 
   return set;
 }
 
-function readUnlabeledEligibleSignals(dir: string, labeledIds: Set<string>, nowMs: number): SignalLedgerEntry[] {
+function readUnlabeledEligibleSignals(
+  dir: string,
+  labeledIds: Set<string>,
+  nowMs: number,
+  maxAgeDays = LABELER_MAX_AGE_DAYS
+): SignalLedgerEntry[] {
   const eligible: SignalLedgerEntry[] = [];
   if (!fs.existsSync(dir)) return eligible;
 
+  const cutoffDateStr = utcDateString(nowMs - maxAgeDays * 24 * 3600 * 1000);
   const files = fs
     .readdirSync(dir)
-    .filter((f) => /^ledger-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f))
+    .filter((f) => {
+      const m = f.match(/^ledger-(\d{4}-\d{2}-\d{2})\.jsonl$/);
+      if (!m) return false;
+      return m[1] >= cutoffDateStr;
+    })
     .sort();
 
   const seenIds = new Set<string>();
@@ -308,9 +342,10 @@ export async function runSignalOutcomeLabelerOnce(options?: LabelerRunOptions): 
   }
 
   const nowMs = options?.now ?? Date.now();
+  const maxAgeDays = resolveLabelerMaxAgeDays(options?.maxAgeDays);
   const dir = resolveSignalLedgerDir(options?.dir);
   const labeledIds = loadRecentLabeledIds(dir, nowMs);
-  const candidates = readUnlabeledEligibleSignals(dir, labeledIds, nowMs);
+  const candidates = readUnlabeledEligibleSignals(dir, labeledIds, nowMs, maxAgeDays);
 
   if (candidates.length === 0) {
     return { ...empty, skipped: false, skipReason: 'no_candidates' };

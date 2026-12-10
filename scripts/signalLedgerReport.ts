@@ -462,11 +462,18 @@ export function buildSignalLedgerReport(params: {
   }
 
   const nowDateUtc = new Date(nowMs).toISOString().slice(0, 10);
+  const relInputDir = path.relative(process.cwd(), path.resolve(params.inputDir)).replace(/\\/g, '/');
+  const displayInputDir =
+    relInputDir === ''
+      ? '.'
+      : !relInputDir.startsWith('..') && !path.isAbsolute(relInputDir)
+        ? relInputDir
+        : params.inputDir;
 
   return {
     generatedAtUtc: new Date(nowMs).toISOString(),
     reportDateUtc: nowDateUtc,
-    inputDir: params.inputDir,
+    inputDir: displayInputDir,
     sinceDate,
     totals: {
       ledgerFilesRead: loaded.ledgerFilesRead,

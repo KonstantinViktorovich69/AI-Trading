@@ -99,8 +99,8 @@
     "totalLearnedTrades": 0,
     "lastRetrained": 0
   },
-  "stateRevision": 41,
-  "updatedAt": 1796913740132,
+  "stateRevision": 42,
+  "updatedAt": 1796931613552,
   "regimeUsesRealBtcCandles": true,
   "blockEntriesOnEstimatedFeatures": true,
   "modelSideAwareFeatures": true,

@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  INTERVAL_15M_MS,
   LEDGER_DAILY_CAP,
   LEDGER_MAX_STAGES_PER_ID,
   LEDGER_MEMORY_TTL_MS,
@@ -71,6 +72,7 @@ describe('Signal Ledger & Outcome Labeler (Round 22)', () => {
     resetSignalOutcomeLabelerForTest();
     resetFunnelForTest();
     setFunnelObserver(null);
+    vi.useRealTimers();
     vi.restoreAllMocks();
 
     for (const [k, v] of Object.entries(origEnv)) {
@@ -162,7 +164,9 @@ describe('Signal Ledger & Outcome Labeler (Round 22)', () => {
     process.env.SIGNAL_LEDGER_DIR = dir;
     registerSignalLedgerFunnelHook();
 
-    const t0 = Date.UTC(2026, 11, 10, 14, 0, 0);
+    const t0 = Math.floor(Date.now() / INTERVAL_15M_MS) * INTERVAL_15M_MS;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(t0 + 5 * 60 * 1000);
     const dateStr = utcDateString(t0);
 
     expect(normalizeLedgerSymbol('BTC/USDT:USDT')).toBe('BTCUSDT');
@@ -206,6 +210,42 @@ describe('Signal Ledger & Outcome Labeler (Round 22)', () => {
       now: t0 + LEDGER_MEMORY_TTL_MS + 1000
     });
     expect(getSignalLedgerMemorySizeForTest()).toBe(0);
+  });
+
+  it('(F1) funnel binding test passes at +1h, +3h, and +30d clock shifts from 2026-12-10T14:00:00Z', async () => {
+    const baseClock = Date.UTC(2026, 11, 10, 14, 0, 0);
+    const offsets = [1 * 3600 * 1000, 3 * 3600 * 1000, 30 * 24 * 3600 * 1000];
+
+    for (const offsetMs of offsets) {
+      resetSignalLedgerForTest();
+      resetFunnelForTest();
+      setFunnelObserver(null);
+      const dir = makeTempDir();
+      process.env.SIGNAL_LEDGER_DIR = dir;
+      registerSignalLedgerFunnelHook();
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(baseClock + offsetMs);
+
+      const t0 = Math.floor(Date.now() / INTERVAL_15M_MS) * INTERVAL_15M_MS;
+      vi.setSystemTime(t0 + 5 * 60 * 1000);
+      const dateStr = utcDateString(t0);
+
+      observeSignalSnapshot(
+        {
+          lastUpdated: t0,
+          data: [{ symbol: 'BTC/USDT:USDT', signal: 'SHORT', aiScore: 81, price: 91000, matchedPattern: 'SAR Peak Reversal' }]
+        },
+        { dir, now: t0 }
+      );
+      incFunnel('shield_consensus', 'committee_consensus_low', 'BTC/USDT:USDT');
+      await flushSignalLedger();
+
+      const lines = readJsonl(path.join(dir, `ledger-${dateStr}.jsonl`));
+      const stages = lines.filter((x) => x.k === 'stage');
+      expect(stages).toHaveLength(1);
+      expect(stages[0]).toMatchObject({ k: 'stage', s: 'shield_consensus', r: 'committee_consensus_low' });
+    }
   });
 
   it('(в) getCacheSignals wrapper returns exact CACHE.signals reference and preserves deep equality', async () => {
@@ -272,11 +312,14 @@ describe('Signal Ledger & Outcome Labeler (Round 22)', () => {
     const blockerFile = path.join(makeTempDir(), 'not-a-directory');
     fs.writeFileSync(blockerFile, 'file-blocker', 'utf8');
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t0 = Date.UTC(2026, 11, 10, 17, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(t0 + 60 * 1000);
 
     expect(() =>
       observeSignalSnapshot(
         {
-          lastUpdated: Date.UTC(2026, 11, 10, 17, 0, 0),
+          lastUpdated: t0,
           data: [{ symbol: 'BTCUSDT', signal: 'LONG', aiScore: 80, price: 90000, matchedPattern: 'IOErr' }]
         },
         { dir: blockerFile }
@@ -606,5 +649,142 @@ describe('Signal Ledger & Outcome Labeler (Round 22)', () => {
     expect(sanitized).not.toHaveProperty('signalLabelerEnabled');
     expect(sanitized.customFlag).toBe(true);
     expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('(F2) does not re-fetch or re-write outcome for a 6-day-old already labeled signal after restart', async () => {
+    const dir = makeTempDir();
+    const nowMs = Date.UTC(2026, 11, 10, 19, 0, 0);
+    const sigTs = nowMs - 6 * 24 * 3600 * 1000; // 6 days old
+    const sigDate = utcDateString(sigTs);
+    const sigId = `${Math.floor(sigTs / INTERVAL_15M_MS) * INTERVAL_15M_MS}|BTCUSDT|S|OldPattern`;
+
+    fs.writeFileSync(
+      path.join(dir, `ledger-${sigDate}.jsonl`),
+      JSON.stringify({
+        k: 'sig',
+        v: 1,
+        id: sigId,
+        ts: sigTs,
+        sym: 'BTCUSDT',
+        side: 'SHORT',
+        pat: 'OldPattern',
+        score: 82,
+        px: 90000,
+        reg: 'TREND_DOWN',
+        dq: 'LIVE',
+        rsi: 70,
+        chg: 5,
+        vol: 1000000,
+        agents: null
+      }) + '\n',
+      'utf8'
+    );
+
+    const outPath = path.join(dir, `outcomes-${sigDate}.jsonl`);
+    const existingOutcomeLine = JSON.stringify({
+      k: 'out',
+      v: 1,
+      id: sigId,
+      tf: '5m',
+      complete: true,
+      h1: { g: 0.5, mfe: 1.0, mae: -0.2 },
+      h4: { g: 1.1, mfe: 1.5, mae: -0.3 },
+      h24: { g: 2.0, mfe: 2.5, mae: -0.4 }
+    });
+    fs.writeFileSync(outPath, existingOutcomeLine + '\n', 'utf8');
+
+    // Simulate process restart
+    resetSignalOutcomeLabelerForTest();
+
+    const fetchCandles = vi.fn(async () => ({
+      ok: true,
+      candles: [],
+      timeframe: '5m',
+      complete: true
+    }));
+
+    const res = await runSignalOutcomeLabelerOnce({
+      dir,
+      now: nowMs,
+      exchange: { id: 'weex' },
+      fetchCandles
+    });
+
+    expect(fetchCandles).toHaveBeenCalledTimes(0);
+    expect(res.outcomesWritten).toBe(0);
+    expect(readJsonl(outPath)).toHaveLength(1);
+  });
+
+  it('(F3) skips reading ledger files older than LABELER_MAX_AGE_DAYS (10 days)', async () => {
+    const dir = makeTempDir();
+    const nowMs = Date.UTC(2026, 11, 10, 19, 0, 0);
+    const oldTs = nowMs - 30 * 24 * 3600 * 1000; // 30 days ago
+    const recentTs = nowMs - 2 * 24 * 3600 * 1000; // 2 days ago
+    const oldDate = utcDateString(oldTs);
+    const recentDate = utcDateString(recentTs);
+
+    const oldFile = path.join(dir, `ledger-${oldDate}.jsonl`);
+    const recentFile = path.join(dir, `ledger-${recentDate}.jsonl`);
+
+    fs.writeFileSync(
+      oldFile,
+      JSON.stringify({
+        k: 'sig',
+        v: 1,
+        id: `${oldTs}|OLDUSDT|L|AncientPat`,
+        ts: oldTs,
+        sym: 'OLDUSDT',
+        side: 'LONG',
+        pat: 'AncientPat',
+        score: 85,
+        px: 100,
+        reg: null,
+        dq: null,
+        rsi: null,
+        chg: null,
+        vol: null,
+        agents: null
+      }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      recentFile,
+      JSON.stringify({
+        k: 'sig',
+        v: 1,
+        id: `${recentTs}|NEWUSDT|L|FreshPat`,
+        ts: recentTs,
+        sym: 'NEWUSDT',
+        side: 'LONG',
+        pat: 'FreshPat',
+        score: 85,
+        px: 100,
+        reg: null,
+        dq: null,
+        rsi: null,
+        chg: null,
+        vol: null,
+        agents: null
+      }) + '\n',
+      'utf8'
+    );
+
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+    const fetchedSymbols: string[] = [];
+
+    await runSignalOutcomeLabelerOnce({
+      dir,
+      now: nowMs,
+      exchange: { id: 'weex' },
+      fetchCandles: async (_ex, sym) => {
+        fetchedSymbols.push(sym);
+        return { ok: false, reason: 'TEST_NO_DATA' };
+      }
+    });
+
+    const readPaths = readSpy.mock.calls.map((c) => String(c[0]));
+    expect(readPaths).not.toContain(oldFile);
+    expect(readPaths).toContain(recentFile);
+    expect(fetchedSymbols).toEqual(['NEW/USDT:USDT']);
   });
 });
