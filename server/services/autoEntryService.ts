@@ -14,12 +14,28 @@ export interface AutoEntryExecutionPort {
     side: 'LONG' | 'SHORT',
     amount: number,
     leverage: number
-  ) => Promise<{ success: boolean; entryPrice?: number; orderId?: string; error?: string; reason?: string }>;
+  ) => Promise<{
+    success: boolean;
+    entryPrice?: number;
+    orderId?: string;
+    needsReconciliation?: boolean;
+    error?: string;
+    reason?: string;
+    accountOutcomes?: any[];
+  }>;
   executeRealSpotOpenOnExchange?: (
     symbol: string,
     side: 'LONG',
     amount: number
-  ) => Promise<{ success: boolean; entryPrice?: number; orderId?: string; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    entryPrice?: number;
+    orderId?: string;
+    needsReconciliation?: boolean;
+    error?: string;
+    reason?: string;
+    accountOutcomes?: any[];
+  }>;
   setRealTradeSlTpOnExchange?: (
     symbol: string,
     side: 'LONG' | 'SHORT',
@@ -352,8 +368,27 @@ export async function runCanonicalAutoEntry(
       }
     }
 
+    const normalizeExchangeOrderId = (rawId: unknown): string | undefined => {
+      if (typeof rawId === 'string') {
+        const trimmed = rawId.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+      }
+      if (typeof rawId === 'number' && Number.isFinite(rawId) && rawId > 0) {
+        return String(rawId);
+      }
+      return undefined;
+    };
+
     try {
-      let resOpen: { success: boolean; entryPrice?: number; orderId?: string; error?: string };
+      let resOpen: {
+        success: boolean;
+        entryPrice?: number;
+        orderId?: string;
+        needsReconciliation?: boolean;
+        reason?: string;
+        error?: string;
+        data?: any;
+      };
 
       if (resolvedMarketType === 'SPOT') {
         const approvedExecIntent: ApprovedExecutionIntent = {
@@ -444,13 +479,89 @@ export async function runCanonicalAutoEntry(
         }
       }
 
-      if (resOpen && resOpen.success && resOpen.entryPrice) {
-        const fillPrice = resOpen.entryPrice;
+      const normalizedOrderId = normalizeExchangeOrderId(resOpen?.orderId ?? resOpen?.data?.id);
+      const hasValidFillPrice =
+        typeof resOpen?.entryPrice === 'number' &&
+        Number.isFinite(resOpen.entryPrice) &&
+        resOpen.entryPrice > 0;
+      const isUnknownOutcome =
+        !resOpen ||
+        resOpen.needsReconciliation === true ||
+        resOpen.reason === 'ORDER_OUTCOME_UNKNOWN' ||
+        (resOpen.success === true && (!normalizedOrderId || !hasValidFillPrice));
+
+      // (A) Fail-closed OPEN_UNKNOWN MUST run before generic rejection/OPEN classification
+      if (isUnknownOutcome) {
+        const unkTime = Date.now();
+        const reasonMsg = resOpen?.success === true
+          ? `ORDER_OUTCOME_UNKNOWN: ${!normalizedOrderId ? 'missing confirmed exchange orderId' : 'missing confirmed positive fill price'}`
+          : (resOpen?.error || resOpen?.reason || 'ORDER_OUTCOME_UNKNOWN');
+
+        pendingTrade.status = 'OPEN_UNKNOWN';
+        pendingTrade.needsReconciliation = true;
+        pendingTrade.closeReason = reasonMsg;
+        if (normalizedOrderId) {
+          pendingTrade.exchangeOrderId = normalizedOrderId;
+        }
+        pendingTrade.reconciliationMetadata = {
+          attemptCount: 1,
+          intentTimestamp: now,
+          source: 'COMMITTEE',
+          needsReconciliation: true,
+          ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
+          error: reasonMsg
+        };
+
+        if (params.decisionBundle) {
+          params.decisionBundle.lifecycleStatus = 'OPEN_UNKNOWN';
+          params.decisionBundle.finalTradeId = proposedTradeId;
+          params.decisionBundle.reconciliationMetadata = {
+            attemptCount: 1,
+            intentTimestamp: now,
+            source: 'COMMITTEE',
+            needsReconciliation: true,
+            ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
+            error: reasonMsg
+          };
+          params.decisionBundle.tradeResult = {
+            tradeId: proposedTradeId,
+            status: 'OPEN_UNKNOWN',
+            needsReconciliation: true,
+            ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
+            reason: reasonMsg
+          };
+          params.decisionBundle.events = params.decisionBundle.events || [];
+          params.decisionBundle.events.push({
+            time: unkTime,
+            event: 'LIFECYCLE_COMMITTED: OPEN_UNKNOWN',
+            details: {
+              tradeId: proposedTradeId,
+              ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
+              reason: reasonMsg
+            }
+          });
+        }
+
+        await port.saveTradeDB(pendingTrade, true);
+
+        return {
+          executed: false,
+          status: 'OPEN_UNKNOWN',
+          reason: reasonMsg,
+          trade: pendingTrade,
+          decision,
+          correlationContext
+        };
+      }
+
+      // (B) Confirmed OPEN requires success === true, valid non-empty orderId, and valid positive fill price
+      if (resOpen.success && normalizedOrderId && hasValidFillPrice) {
+        const fillPrice = resOpen.entryPrice as number;
         const fillTime = Date.now();
         pendingTrade.status = 'OPEN';
         pendingTrade.entryPrice = fillPrice;
         pendingTrade.openTime = fillTime;
-        pendingTrade.exchangeOrderId = resOpen.orderId;
+        pendingTrade.exchangeOrderId = normalizedOrderId;
         pendingTrade.history.push({ time: fillTime, type: 'OPEN', price: fillPrice, amount: params.calculatedAmount });
 
         if (params.decisionBundle) {
@@ -461,13 +572,13 @@ export async function runCanonicalAutoEntry(
             status: 'OPEN',
             entryPrice: fillPrice,
             side: canonicalSide,
-            orderId: resOpen.orderId
+            orderId: normalizedOrderId
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
           params.decisionBundle.events.push({
             time: fillTime,
             event: 'LIFECYCLE_COMMITTED: OPEN',
-            details: { tradeId: proposedTradeId, entryPrice: fillPrice, orderId: resOpen.orderId }
+            details: { tradeId: proposedTradeId, entryPrice: fillPrice, orderId: normalizedOrderId }
           });
         }
 
@@ -480,7 +591,7 @@ export async function runCanonicalAutoEntry(
             'AUTOPILOT',
             `Opened REAL Autopilot ${canonicalSide} Position for ${symbol}. Amount: $${params.calculatedAmount} USDT, Leverage: ${params.leverage}x, Entry: $${fillPrice}`,
             symbol,
-            { tradeId: proposedTradeId, correlationId, side: canonicalSide, amount: params.calculatedAmount, entryPrice: fillPrice }
+            { tradeId: proposedTradeId, correlationId, side: canonicalSide, amount: params.calculatedAmount, entryPrice: fillPrice, orderId: normalizedOrderId }
           );
         }
 
@@ -545,11 +656,15 @@ export async function runCanonicalAutoEntry(
           correlationContext
         };
       } else {
-        const resReason = (resOpen as any)?.reason;
+        // (C) Definite pre-fill reject / proven zero-fill cancellation
+        const resReason = resOpen?.reason;
         const errMsg = resOpen?.error || 'Exchange order rejected';
         const cancelTime = Date.now();
         pendingTrade.status = 'CANCELLED';
         pendingTrade.closeReason = errMsg;
+        if (normalizedOrderId) {
+          pendingTrade.exchangeOrderId = normalizedOrderId;
+        }
 
         if (params.decisionBundle) {
           params.decisionBundle.lifecycleStatus = 'CANCELLED';
@@ -557,13 +672,18 @@ export async function runCanonicalAutoEntry(
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'CANCELLED',
+            ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
             reason: resReason || errMsg
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
           params.decisionBundle.events.push({
             time: cancelTime,
             event: 'LIFECYCLE_COMMITTED: CANCELLED',
-            details: { tradeId: proposedTradeId, reason: resReason || errMsg }
+            details: {
+              tradeId: proposedTradeId,
+              ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
+              reason: resReason || errMsg
+            }
           });
         }
 
@@ -579,12 +699,24 @@ export async function runCanonicalAutoEntry(
         };
       }
     } catch (err: any) {
-      // Unknown outcome (e.g. network timeout / socket hang up during live order creation)
+      // (D) Unknown outcome (e.g. network timeout / socket hang up during live order creation)
       const errTime = Date.now();
       const reasonMsg = `NETWORK_EXCEPTION: ${err?.message || err}`;
+      const thrownOrderId = normalizeExchangeOrderId(err?.orderId ?? err?.order?.id);
       pendingTrade.status = 'OPEN_UNKNOWN';
       pendingTrade.needsReconciliation = true;
       pendingTrade.closeReason = reasonMsg;
+      if (thrownOrderId) {
+        pendingTrade.exchangeOrderId = thrownOrderId;
+      }
+      pendingTrade.reconciliationMetadata = {
+        attemptCount: 1,
+        intentTimestamp: now,
+        source: 'COMMITTEE',
+        needsReconciliation: true,
+        ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
+        error: reasonMsg
+      };
 
       if (params.decisionBundle) {
         params.decisionBundle.lifecycleStatus = 'OPEN_UNKNOWN';
@@ -594,19 +726,25 @@ export async function runCanonicalAutoEntry(
           intentTimestamp: now,
           source: 'COMMITTEE',
           needsReconciliation: true,
+          ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
           error: reasonMsg
         };
         params.decisionBundle.tradeResult = {
           tradeId: proposedTradeId,
           status: 'OPEN_UNKNOWN',
           needsReconciliation: true,
+          ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
           reason: reasonMsg
         };
         params.decisionBundle.events = params.decisionBundle.events || [];
         params.decisionBundle.events.push({
           time: errTime,
           event: 'LIFECYCLE_COMMITTED: OPEN_UNKNOWN',
-          details: { tradeId: proposedTradeId, error: reasonMsg }
+          details: {
+            tradeId: proposedTradeId,
+            ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
+            error: reasonMsg
+          }
         });
       }
 

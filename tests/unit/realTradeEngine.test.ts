@@ -118,7 +118,7 @@ describe('RealTradeEngine Service', () => {
       expect(mockFn).toHaveBeenCalledTimes(1);
     });
 
-    it('intercepts Weex false positive 200 success responses', async () => {
+    it('intercepts Weex false positive 200 success responses safely and never returns synthetic success for order submission', async () => {
       const mockFn = vi.fn().mockRejectedValue(new Error('weex {"code":"200","msg":"success"}'));
       const deps = {
         isRealTradingAllowed: () => true,
@@ -127,8 +127,10 @@ describe('RealTradeEngine Service', () => {
         enrichExchangeError: (e: any) => e.message
       };
 
-      const res = await executeWithRetry(mockFn, 'createOrder for BTC/USDT', deps, 3, 10);
-      expect(res).toEqual({ success: true, code: '200', msg: 'success' });
+      await expect(
+        executeWithRetry(mockFn, 'createOrder for BTC/USDT', deps, 3, 10, { mode: 'order_submission' } as any)
+      ).rejects.toThrow();
+      expect(mockFn).toHaveBeenCalledTimes(1);
     });
 
     it('does not retry on insufficient funds error (-1054)', async () => {

@@ -25,6 +25,8 @@ export interface ExecutionResult {
   success: boolean;
   entryPrice?: number;
   orderId?: string;
+  needsReconciliation?: boolean;
+  reason?: string;
   error?: string;
 }
 

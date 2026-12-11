@@ -16,17 +16,38 @@ export interface ExchangeApiConfig {
   multiAccounts?: ExchangeApiConfig[];
 }
 
+export const ORDER_OUTCOME_UNKNOWN = 'ORDER_OUTCOME_UNKNOWN';
+
+export interface AccountOpenOutcome {
+  accountName?: string;
+  exchange?: string;
+  success: boolean;
+  orderId?: string;
+  entryPrice?: number;
+  needsReconciliation?: boolean;
+  reason?: string;
+  error?: string;
+}
+
+export interface ExecuteWithRetryOptions {
+  mode?: 'non_order' | 'order_submission';
+  allowSynthetic200Success?: boolean;
+}
+
 export interface RealTradeExecutionResult {
   accountName?: string;
   success: boolean;
   data?: any;
+  orderId?: string;
   entryPrice?: number;
+  needsReconciliation?: boolean;
   error?: string;
   reason?: string;
   warning?: string;
   closedContracts?: number;
   multiAccountExecutedCount?: number;
   totalConfiguredAccounts?: number;
+  accountOutcomes?: AccountOpenOutcome[];
 }
 
 export interface RealTradeEngineDependencies {
@@ -103,14 +124,167 @@ export function getCcxtClient(
   return client;
 }
 
+export function normalizeOrderId(rawId: unknown): string | undefined {
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (typeof rawId === 'number' && Number.isFinite(rawId) && rawId > 0) {
+    return String(rawId);
+  }
+  return undefined;
+}
+
+export function extractActualFillPrice(
+  order: any,
+  opts: { allowOrderPriceFallbackForClosedLimit?: boolean } = {}
+): number | undefined {
+  if (!order || typeof order !== 'object') return undefined;
+
+  const avg = Number(order.average);
+  if (Number.isFinite(avg) && avg > 0) {
+    return avg;
+  }
+
+  const filled = Number(order.filled);
+  const cost = Number(order.cost);
+  if (Number.isFinite(filled) && filled > 0 && Number.isFinite(cost) && cost > 0) {
+    const computed = cost / filled;
+    if (Number.isFinite(computed) && computed > 0) {
+      return computed;
+    }
+  }
+
+  const status = String(order.status || '').toLowerCase().trim();
+  if (opts.allowOrderPriceFallbackForClosedLimit === true && (status === 'closed' || status === 'filled')) {
+    const orderPrice = Number(order.price);
+    if (Number.isFinite(orderPrice) && orderPrice > 0) {
+      return orderPrice;
+    }
+  }
+
+  return undefined;
+}
+
+function isWeexSyntheticSuccessMessage(errMsg: string): boolean {
+  const isWeexFalsePositiveSuccess =
+    (errMsg.includes('"msg":"success"') || errMsg.includes('"code":"200"') || errMsg.includes('"code":200')) &&
+    (errMsg.toLowerCase().includes('weex') || errMsg.toLowerCase().includes('success') || errMsg.includes('200'));
+  return (
+    isWeexFalsePositiveSuccess &&
+    !errMsg.includes('"code":-') &&
+    !errMsg.includes('"code":"-') &&
+    !errMsg.toLowerCase().includes('rate limit') &&
+    !errMsg.includes('429')
+  );
+}
+
+export interface OrderSubmissionErrorClassification {
+  definitePreOrderReject: boolean;
+  reason?: string;
+}
+
+export function classifyOrderSubmissionError(err: any): OrderSubmissionErrorClassification {
+  const errName = String(err?.name || '');
+  const errMsg = String(err?.message || err || '');
+  const lower = errMsg.toLowerCase();
+
+  // WEEX code=200/msg=success exception lacks confirmed orderId/fill -> ambiguous outcome, fail closed
+  if (isWeexSyntheticSuccessMessage(errMsg)) {
+    return { definitePreOrderReject: false, reason: ORDER_OUTCOME_UNKNOWN };
+  }
+
+  // Ambiguous transport/timeout/rate-limit/5xx errors must NEVER be downgraded to definite non-execution
+  const isAmbiguousTransportOrRate =
+    errName.includes('RequestTimeout') ||
+    errName.includes('NetworkError') ||
+    errName.includes('ExchangeNotAvailable') ||
+    errName.includes('DDoSProtection') ||
+    errName.includes('RateLimit') ||
+    lower.includes('etimedout') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('ehostunreach') ||
+    lower.includes('socket hang up') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('network') ||
+    lower.includes('fetch failed') ||
+    lower.includes('rate limit') ||
+    lower.includes('429') ||
+    /\b50[0234]\b/.test(lower);
+
+  if (isAmbiguousTransportOrRate) {
+    return { definitePreOrderReject: false, reason: ORDER_OUTCOME_UNKNOWN };
+  }
+
+  const isInsufficientFunds =
+    errName.includes('InsufficientFunds') ||
+    errMsg.includes('-1054') ||
+    lower.includes('insufficient funds') ||
+    lower.includes('insufficient_margin') ||
+    lower.includes('insufficient margin') ||
+    lower.includes('not enough') ||
+    lower.includes('margin available amount not enough') ||
+    lower.includes('margin not enough');
+
+  if (isInsufficientFunds) {
+    return { definitePreOrderReject: true, reason: 'INSUFFICIENT_MARGIN' };
+  }
+
+  const isPermissionOrAuth =
+    errName.includes('AuthenticationError') ||
+    errName.includes('PermissionDenied') ||
+    errMsg.includes('-1058') ||
+    errMsg.includes('-1052') ||
+    errMsg.includes('-1053') ||
+    errMsg.includes('-1055') ||
+    errMsg.includes('-1056') ||
+    errMsg.includes('-1057') ||
+    lower.includes('no permission') ||
+    lower.includes('permissiondenied') ||
+    lower.includes('permission denied') ||
+    lower.includes('invalid api') ||
+    lower.includes('apikey') ||
+    lower.includes('signature');
+
+  if (isPermissionOrAuth) {
+    return { definitePreOrderReject: true, reason: 'PERMISSION_OR_AUTH_REJECTED' };
+  }
+
+  const isValidationReject =
+    errName.includes('InvalidOrder') ||
+    errName.includes('BadSymbol') ||
+    errName.includes('BadRequest') ||
+    errMsg.includes('-1013') ||
+    errMsg.includes('-4003') ||
+    errMsg.includes('-4014') ||
+    lower.includes('invalid symbol') ||
+    lower.includes('bad symbol') ||
+    lower.includes('min notional') ||
+    lower.includes('minimum amount') ||
+    lower.includes('amount too small') ||
+    lower.includes('order size');
+
+  if (isValidationReject) {
+    return { definitePreOrderReject: true, reason: 'EXCHANGE_VALIDATION_REJECTED' };
+  }
+
+  return { definitePreOrderReject: false, reason: ORDER_OUTCOME_UNKNOWN };
+}
+
 export async function executeWithRetry(
   fn: () => Promise<any>,
   desc: string,
   deps: RealTradeEngineDependencies,
   retries = 3,
-  initialDelay = 1000
+  initialDelay = 1000,
+  options?: ExecuteWithRetryOptions
 ): Promise<any> {
+  const isOrderSubmission = options?.mode === 'order_submission';
+  const allowSynthetic200 = !isOrderSubmission && options?.allowSynthetic200Success !== false;
   let attempt = 0;
+
   while (true) {
     try {
       return await fn();
@@ -118,17 +292,8 @@ export async function executeWithRetry(
       attempt++;
       const errMsg = err?.message || String(err);
 
-      // Intercept false positive success responses incorrectly thrown by CCXT (e.g., Code 200/Success from Weex)
-      const isWeexFalsePositiveSuccess =
-        (errMsg.includes('"msg":"success"') || errMsg.includes('"code":"200"') || errMsg.includes('"code":200')) &&
-        (errMsg.toLowerCase().includes('weex') || errMsg.toLowerCase().includes('success') || errMsg.includes('200'));
-      if (
-        isWeexFalsePositiveSuccess &&
-        !errMsg.includes('"code":-') &&
-        !errMsg.includes('"code":"-') &&
-        !errMsg.toLowerCase().includes('rate limit') &&
-        !errMsg.includes('429')
-      ) {
+      // Intercept false positive success responses incorrectly thrown by CCXT ONLY for safe non-order operations
+      if (allowSynthetic200 && isWeexSyntheticSuccessMessage(errMsg)) {
         logStructured('success', 'CCXT', `Intercepted Weex success response during ${desc}`, undefined, { response: errMsg });
         return { success: true, code: '200', msg: 'success' };
       }
@@ -184,7 +349,7 @@ export async function executeWithRetry(
           logStructured('error', 'SYSTEM', `Fail setting failover auto-blacklist: ${blacklistErr.message || blacklistErr}`);
         }
 
-        if (desc.toLowerCase().includes('cancelallorders') || desc.toLowerCase().includes('cancelorder') || desc.toLowerCase().includes('cleanup')) {
+        if (!isOrderSubmission && (desc.toLowerCase().includes('cancelallorders') || desc.toLowerCase().includes('cancelorder') || desc.toLowerCase().includes('cleanup'))) {
           return null;
         }
         throw err;
@@ -193,6 +358,11 @@ export async function executeWithRetry(
       const isRateLimit = err?.name?.includes('RateLimit') || errMsg.toLowerCase().includes('rate limit') || errMsg.toLowerCase().includes('429');
       if (isRateLimit) {
         lastExchangeRateLimitTime = Date.now();
+      }
+
+      // Entry order submission must NEVER be blindly retried once dispatched to avoid duplicate positions
+      if (isOrderSubmission) {
+        throw err;
       }
 
       let maxRetries = retries;
@@ -214,6 +384,44 @@ export async function executeWithRetry(
       const delay = baseDelay * Math.pow(backoffFactor, attempt - 1) * (0.8 + Math.random() * 0.4);
       await new Promise(resolve => setTimeout(resolve, delay));
     }
+  }
+}
+
+export type EntryOrderSubmissionResult =
+  | { status: 'submitted'; order: any }
+  | { status: 'failed'; orderId?: string; needsReconciliation: boolean; reason: string; error: string };
+
+export async function submitEntryOrderSafely(
+  fn: () => Promise<any>,
+  desc: string,
+  deps: RealTradeEngineDependencies
+): Promise<EntryOrderSubmissionResult> {
+  try {
+    const order = await executeWithRetry(fn, desc, deps, 1, 0, {
+      mode: 'order_submission',
+      allowSynthetic200Success: false
+    });
+    return { status: 'submitted', order };
+  } catch (err: any) {
+    const classification = classifyOrderSubmissionError(err);
+    const enrichedMsg = deps.enrichExchangeError ? deps.enrichExchangeError(err) : (err?.message || String(err));
+    const maybeOrderId = normalizeOrderId(err?.orderId ?? err?.order?.id);
+    if (classification.definitePreOrderReject) {
+      return {
+        status: 'failed',
+        orderId: maybeOrderId,
+        needsReconciliation: false,
+        reason: classification.reason || 'EXCHANGE_ORDER_REJECTED',
+        error: enrichedMsg
+      };
+    }
+    return {
+      status: 'failed',
+      orderId: maybeOrderId,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: `${ORDER_OUTCOME_UNKNOWN}: ${enrichedMsg}`
+    };
   }
 }
 
@@ -363,6 +571,86 @@ export async function cancelAllOrdersAndTriggers(
   } catch (_) {}
 }
 
+type MarketOrderEvalResult =
+  | { state: 'confirmed'; orderId: string; entryPrice: number; order: any }
+  | { state: 'cancelled_zero'; orderId: string; reason: string; order: any }
+  | { state: 'pending_confirm'; orderId: string; order: any }
+  | { state: 'unknown'; orderId?: string; reason: string; order: any };
+
+function evaluateMarketOrderState(order: any): MarketOrderEvalResult {
+  const orderId = normalizeOrderId(order?.id);
+  if (!orderId) {
+    return { state: 'unknown', reason: ORDER_OUTCOME_UNKNOWN, order };
+  }
+
+  const status = String(order?.status || '').toLowerCase().trim();
+  const hasFilledField = order?.filled !== undefined && order?.filled !== null;
+  const filledNum = hasFilledField ? Number(order.filled) : undefined;
+  const isZeroFilled = hasFilledField && Number.isFinite(filledNum) && filledNum! === 0;
+  const isNonPositiveFilled = hasFilledField && Number.isFinite(filledNum) && filledNum! <= 0;
+
+  if ((status === 'closed' || status === 'filled') && !isNonPositiveFilled) {
+    const entryPrice = extractActualFillPrice(order, { allowOrderPriceFallbackForClosedLimit: false });
+    if (entryPrice !== undefined) {
+      return { state: 'confirmed', orderId, entryPrice, order };
+    }
+    return { state: 'pending_confirm', orderId, order };
+  }
+
+  if (status === 'canceled' || status === 'cancelled' || status === 'rejected' || status === 'expired') {
+    if (isZeroFilled) {
+      return {
+        state: 'cancelled_zero',
+        orderId,
+        reason: `ORDER_${status.toUpperCase()}`,
+        order
+      };
+    }
+    // Partial fill or unknown filled amount on cancelled/rejected order requires reconciliation
+    return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order };
+  }
+
+  return { state: 'pending_confirm', orderId, order };
+}
+
+async function confirmMarketOrderViaFetchOrder(
+  client: any,
+  formattedSymbol: string,
+  orderId: string,
+  initialOrder: any,
+  _deps: RealTradeEngineDependencies
+): Promise<MarketOrderEvalResult> {
+  if (!client || typeof client.fetchOrder !== 'function') {
+    return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order: initialOrder };
+  }
+
+  const maxChecks = 2;
+  let lastOrder = initialOrder;
+  for (let check = 0; check < maxChecks; check++) {
+    if (check > 0) {
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    let fetched: any;
+    try {
+      fetched = await client.fetchOrder(orderId, formattedSymbol);
+    } catch {
+      return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order: lastOrder };
+    }
+
+    if (!fetched || typeof fetched !== 'object') {
+      continue;
+    }
+    const fetchedWithId = { ...fetched, id: normalizeOrderId(fetched.id) || orderId };
+    lastOrder = fetchedWithId;
+    const evaluated = evaluateMarketOrderState(fetchedWithId);
+    if (evaluated.state === 'confirmed' || evaluated.state === 'cancelled_zero' || evaluated.state === 'unknown') {
+      return evaluated;
+    }
+  }
+
+  return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order: lastOrder };
+}
+
 export async function executeSingleAccountOpen(
   config: ExchangeApiConfig,
   symbol: string,
@@ -376,10 +664,13 @@ export async function executeSingleAccountOpen(
   options?: { maxNotionalUsd?: number }
 ): Promise<RealTradeExecutionResult> {
   const isRealAllowed = deps ? deps.isRealTradingAllowed() : true;
+  let orderSubmissionStarted = false;
+  let knownOrderId: string | undefined;
+
   try {
     const client = getCcxtClient(config, isRealAllowed);
     if (!client) {
-      return { accountName: config.name, success: false, error: 'Не удалось инициализировать CCXT клиент' };
+      return { accountName: config.name, success: false, needsReconciliation: false, error: 'Не удалось инициализировать CCXT клиент' };
     }
 
     const formattedSymbol = deps?.formatFuturesSymbol ? deps.formatFuturesSymbol(symbol, config.exchange) : symbol;
@@ -387,7 +678,7 @@ export async function executeSingleAccountOpen(
     const base = upperSym.split(/[\/:-]/)[0];
     if (config.exchange === 'weex' && deps) {
       if ((deps.isWeexApiSupported && !deps.isWeexApiSupported(symbol)) || deps.autopilotFailedSymbols?.has(base)) {
-        return { accountName: config.name, success: false, error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.` };
+        return { accountName: config.name, success: false, needsReconciliation: false, error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.` };
       }
     }
 
@@ -452,7 +743,7 @@ export async function executeSingleAccountOpen(
     );
     const price = ticker.last || 1;
     if (!isFinite(price) || isNaN(price) || price <= 0) {
-      return { accountName: config.name, success: false, error: 'Некорректная рыночная цена (NaN или <= 0)' };
+      return { accountName: config.name, success: false, needsReconciliation: false, error: 'Некорректная рыночная цена (NaN или <= 0)' };
     }
     let contracts = (amount * (leverage || 1)) / price;
     if (config.exchange !== 'weex' && market.contractSize) {
@@ -473,7 +764,7 @@ export async function executeSingleAccountOpen(
     }
 
     if (!isFinite(contracts) || isNaN(contracts) || contracts <= 0) {
-      return { accountName: config.name, success: false, error: 'Некорректный объем позиции (NaN или <= 0)' };
+      return { accountName: config.name, success: false, needsReconciliation: false, error: 'Некорректный объем позиции (NaN или <= 0)' };
     }
 
     const isWeexExchange = String(config.exchange || '').toLowerCase() === 'weex';
@@ -485,10 +776,13 @@ export async function executeSingleAccountOpen(
       return {
         accountName: config.name,
         success: false,
+        needsReconciliation: false,
         reason: 'real_guard_exchange_min_exceeds_cap',
         error: `real_guard_exchange_min_exceeds_cap: Exchange minimum notional $${actualNotionalUsd.toFixed(2)} exceeds RealRiskGuard cap $${options.maxNotionalUsd.toFixed(2)}`
       };
     }
+
+    orderSubmissionStarted = true;
 
     if (oteOptions) {
       const outcome = await executeLimitOrderWithTimeout({
@@ -502,23 +796,47 @@ export async function executeSingleAccountOpen(
         deps: effectiveDeps
       });
 
+      const meta = getOteMeta(outcome);
       if (outcome.status === 'filled') {
+        const orderId = normalizeOrderId(outcome.order?.id ?? meta?.orderId);
+        const entryPrice = outcome.entryPrice;
+        if (!orderId || typeof entryPrice !== 'number' || !Number.isFinite(entryPrice) || entryPrice <= 0) {
+          return {
+            accountName: config.name,
+            success: false,
+            orderId,
+            data: outcome.order,
+            needsReconciliation: true,
+            reason: ORDER_OUTCOME_UNKNOWN,
+            error: `${ORDER_OUTCOME_UNKNOWN}: OTE limit order missing confirmed orderId or fill price`
+          };
+        }
         return {
           accountName: config.name,
           success: true,
+          orderId,
           data: outcome.order,
-          entryPrice: outcome.entryPrice
+          entryPrice,
+          needsReconciliation: false
         };
       } else if (outcome.status === 'timed_out') {
+        const needsReconciliation = meta?.needsReconciliation ?? true;
         return {
           accountName: config.name,
           success: false,
+          orderId: meta?.orderId,
+          needsReconciliation,
+          reason: needsReconciliation ? ORDER_OUTCOME_UNKNOWN : (meta?.reason || 'OTE_TIMEOUT'),
           error: 'OTE_TIMEOUT: price did not retrace into target zone within timeout window'
         };
       } else {
+        const needsReconciliation = meta?.needsReconciliation ?? true;
         return {
           accountName: config.name,
           success: false,
+          orderId: meta?.orderId,
+          needsReconciliation,
+          reason: needsReconciliation ? ORDER_OUTCOME_UNKNOWN : (meta?.reason || 'OTE_ORDER_REJECTED'),
           error: outcome.error
         };
       }
@@ -528,16 +846,94 @@ export async function executeSingleAccountOpen(
     if (stopLoss && isFinite(stopLoss) && stopLoss > 0) params.stopLossPrice = stopLoss;
     if (takeProfit && isFinite(takeProfit) && takeProfit > 0) params.takeProfitPrice = takeProfit;
 
-    const order = await executeWithRetry(
+    const submission = await submitEntryOrderSafely(
       () => client.createOrder(formattedSymbol, 'market', orderSide, contracts, undefined, params),
       `createOrder (${orderSide}) for ${formattedSymbol}`,
       effectiveDeps
     );
-    const entryPrice = order.average || order.price || price;
-    return { accountName: config.name, success: true, data: order, entryPrice };
+
+    if (submission.status === 'failed') {
+      return {
+        accountName: config.name,
+        success: false,
+        orderId: submission.orderId,
+        needsReconciliation: submission.needsReconciliation,
+        reason: submission.reason,
+        error: submission.error
+      };
+    }
+
+    const order = submission.order;
+    const orderId = normalizeOrderId(order?.id);
+    knownOrderId = orderId;
+    if (!orderId) {
+      return {
+        accountName: config.name,
+        success: false,
+        data: order,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: Exchange response missing valid order.id`
+      };
+    }
+
+    let evaluated = evaluateMarketOrderState(order);
+    if (evaluated.state === 'pending_confirm') {
+      evaluated = await confirmMarketOrderViaFetchOrder(client, formattedSymbol, orderId, order, effectiveDeps);
+    }
+
+    if (evaluated.state === 'confirmed') {
+      return {
+        accountName: config.name,
+        success: true,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        entryPrice: evaluated.entryPrice,
+        needsReconciliation: false
+      };
+    }
+
+    if (evaluated.state === 'cancelled_zero') {
+      return {
+        accountName: config.name,
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        needsReconciliation: false,
+        reason: evaluated.reason,
+        error: `Exchange order ${evaluated.orderId} not filled (${evaluated.reason})`
+      };
+    }
+
+    return {
+      accountName: config.name,
+      success: false,
+      orderId: evaluated.orderId || orderId,
+      data: evaluated.order || order,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: `${ORDER_OUTCOME_UNKNOWN}: Unable to confirm fill state for order ${orderId}`
+    };
   } catch (err: any) {
     const errorMsg = deps?.enrichExchangeError ? deps.enrichExchangeError(err) : (err.message || String(err));
-    return { accountName: config.name, success: false, error: errorMsg };
+    const thrownOrderId = normalizeOrderId(err?.orderId ?? err?.order?.id) || knownOrderId;
+    if (orderSubmissionStarted) {
+      return {
+        accountName: config.name,
+        success: false,
+        orderId: thrownOrderId,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: ${errorMsg}`
+      };
+    }
+    return {
+      accountName: config.name,
+      success: false,
+      orderId: thrownOrderId,
+      needsReconciliation: false,
+      error: errorMsg
+    };
   }
 }
 
@@ -564,40 +960,122 @@ export async function executeRealOpenOnExchange(
     }
 
     if (deps && !deps.isRealTradingAllowed()) {
-      return { success: false, error: 'Реальная торговля заблокирована системным флагом ENABLE_REAL_TRADING=false' };
+      return { success: false, needsReconciliation: false, error: 'Реальная торговля заблокирована системным флагом ENABLE_REAL_TRADING=false' };
     }
 
     const settings = deps ? deps.getGlobalSettings() : {};
     const activeAccounts = getAllConfiguredExchangeAccounts(settings);
     if (activeAccounts.length === 0) {
-      return { success: false, error: 'API биржи не настроено' };
+      return { success: false, needsReconciliation: false, error: 'API биржи не настроено' };
     }
 
     const results = await Promise.allSettled(
       activeAccounts.map(acc => executeSingleAccountOpen(acc, symbol, side, amount, leverage, effectiveStopLoss, takeProfit, deps, effectiveOteOptions, options))
     );
 
-    const successfulRuns = results
-      .filter((r): r is PromiseFulfilledResult<RealTradeExecutionResult> => r.status === 'fulfilled' && r.value.success)
+    const accountOutcomes: AccountOpenOutcome[] = results.map((r, idx) => {
+      const acc = activeAccounts[idx];
+      if (r.status === 'fulfilled') {
+        const val = r.value;
+        const oid = normalizeOrderId(val.orderId ?? val.data?.id);
+        const validPrice = typeof val.entryPrice === 'number' && Number.isFinite(val.entryPrice) && val.entryPrice > 0
+          ? val.entryPrice
+          : undefined;
+        return {
+          accountName: val.accountName || acc.name,
+          exchange: acc.exchange,
+          success: Boolean(val.success),
+          orderId: oid,
+          entryPrice: validPrice,
+          needsReconciliation: val.needsReconciliation,
+          reason: val.reason,
+          error: val.error
+        };
+      }
+      const rejMsg = (r.reason as any)?.message || String(r.reason);
+      return {
+        accountName: acc.name,
+        exchange: acc.exchange,
+        success: false,
+        orderId: normalizeOrderId((r.reason as any)?.orderId ?? (r.reason as any)?.order?.id),
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: rejMsg
+      };
+    });
+
+    const fulfilledValues = results
+      .filter((r): r is PromiseFulfilledResult<RealTradeExecutionResult> => r.status === 'fulfilled')
       .map(r => r.value);
 
-    if (successfulRuns.length > 0) {
-      const primaryRun = successfulRuns[0];
+    const confirmedRuns = accountOutcomes.filter(
+      o => o.success && o.orderId !== undefined && o.entryPrice !== undefined && o.needsReconciliation !== true && o.reason !== ORDER_OUTCOME_UNKNOWN
+    );
+
+    const hasAnyUnknown = accountOutcomes.some(
+      o => o.needsReconciliation === true || o.reason === ORDER_OUTCOME_UNKNOWN || (o.success && (!o.orderId || !o.entryPrice))
+    );
+
+    const primaryOrderId =
+      confirmedRuns[0]?.orderId ||
+      accountOutcomes.find(o => o.orderId !== undefined)?.orderId;
+
+    const primaryConfirmedValue = fulfilledValues.find(
+      v => v.success && normalizeOrderId(v.orderId ?? v.data?.id) === confirmedRuns[0]?.orderId
+    ) || fulfilledValues.find(v => v.success);
+
+    if (hasAnyUnknown) {
+      const unknownOutcome = accountOutcomes.find(
+        o => o.needsReconciliation === true || o.reason === ORDER_OUTCOME_UNKNOWN || (o.success && (!o.orderId || !o.entryPrice))
+      );
+      return {
+        success: false,
+        orderId: primaryOrderId,
+        data: primaryConfirmedValue?.data,
+        entryPrice: primaryConfirmedValue?.entryPrice,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: unknownOutcome?.error || `${ORDER_OUTCOME_UNKNOWN}: Неподтверждённый или смешанный исход исполнения ордера`,
+        multiAccountExecutedCount: confirmedRuns.length,
+        totalConfiguredAccounts: activeAccounts.length,
+        accountOutcomes
+      };
+    }
+
+    if (confirmedRuns.length > 0 && primaryConfirmedValue && primaryOrderId) {
       return {
         success: true,
-        data: primaryRun.data,
-        entryPrice: primaryRun.entryPrice,
-        multiAccountExecutedCount: successfulRuns.length,
-        totalConfiguredAccounts: activeAccounts.length
+        orderId: primaryOrderId,
+        data: primaryConfirmedValue.data,
+        entryPrice: primaryConfirmedValue.entryPrice,
+        needsReconciliation: false,
+        multiAccountExecutedCount: confirmedRuns.length,
+        totalConfiguredAccounts: activeAccounts.length,
+        accountOutcomes
       };
-    } else {
-      const firstError = results.find(r => r.status === 'fulfilled' && !r.value.success) as any;
-      const errorMsg = firstError ? firstError.value.error : 'Не удалось исполнить ордер ни на одном аккаунте';
-      return { success: false, error: errorMsg, reason: firstError?.value?.reason };
     }
+
+    const firstFailed = accountOutcomes[0];
+    return {
+      success: false,
+      orderId: primaryOrderId,
+      needsReconciliation: false,
+      reason: firstFailed?.reason,
+      error: firstFailed?.error || 'Не удалось исполнить ордер ни на одном аккаунте',
+      multiAccountExecutedCount: 0,
+      totalConfiguredAccounts: activeAccounts.length,
+      accountOutcomes
+    };
   } catch (err: any) {
     const errorMsg = deps?.enrichExchangeError ? deps.enrichExchangeError(err) : (err.message || String(err));
-    return { success: false, error: errorMsg };
+    const thrownOrderId = normalizeOrderId(err?.orderId ?? err?.order?.id);
+    return {
+      success: false,
+      orderId: thrownOrderId,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: errorMsg
+    };
   }
 }
 
@@ -887,9 +1365,31 @@ export type LimitOrderOutcome =
   | { status: 'timed_out' }
   | { status: 'error'; error: string };
 
+const OTE_OUTCOME_META = Symbol('oteOutcomeMeta');
+
+interface OteOutcomeMeta {
+  orderId?: string;
+  needsReconciliation: boolean;
+  reason?: string;
+}
+
+function attachOteMeta<T extends object>(outcome: T, meta: OteOutcomeMeta): T {
+  Object.defineProperty(outcome, OTE_OUTCOME_META, {
+    value: meta,
+    enumerable: false,
+    configurable: true
+  });
+  return outcome;
+}
+
+function getOteMeta(outcome: any): OteOutcomeMeta | undefined {
+  return outcome ? outcome[OTE_OUTCOME_META] : undefined;
+}
+
 export async function executeLimitOrderWithTimeout(
   params: LimitOrderWithTimeoutParams
 ): Promise<LimitOrderOutcome> {
+  let knownOrderId: string | undefined;
   try {
     const { client, formattedSymbol, orderSide, contracts, targetPrice } = params;
     const timeoutMs = params.timeoutMs ?? DEFAULT_OTE_TIMEOUT_MS;
@@ -903,34 +1403,55 @@ export async function executeLimitOrderWithTimeout(
     };
     const effectiveDeps = params.deps || defaultDeps;
 
-    let order: any;
-    try {
-      order = await executeWithRetry(
-        () => client.createOrder(formattedSymbol, 'limit', orderSide, contracts, targetPrice, {}),
-        `createLimitOrder (${orderSide}) for ${formattedSymbol}`,
-        effectiveDeps
+    const submission = await submitEntryOrderSafely(
+      () => client.createOrder(formattedSymbol, 'limit', orderSide, contracts, targetPrice, {}),
+      `createLimitOrder (${orderSide}) for ${formattedSymbol}`,
+      effectiveDeps
+    );
+    if (submission.status === 'failed') {
+      return attachOteMeta(
+        { status: 'error', error: submission.error },
+        {
+          orderId: submission.orderId,
+          needsReconciliation: submission.needsReconciliation,
+          reason: submission.reason
+        }
       );
-    } catch (createErr: any) {
-      const errMsg = effectiveDeps.enrichExchangeError
-        ? effectiveDeps.enrichExchangeError(createErr)
-        : (createErr?.message || String(createErr));
-      return { status: 'error', error: errMsg };
     }
 
-    const orderId = order?.id;
+    const order = submission.order;
+    const orderId = normalizeOrderId(order?.id);
     if (!orderId) {
-      return {
-        status: 'error',
-        error: 'Order was created but no order id returned by exchange'
-      };
+      return attachOteMeta(
+        {
+          status: 'error',
+          error: 'Order was created but no order id returned by exchange'
+        },
+        {
+          needsReconciliation: true,
+          reason: ORDER_OUTCOME_UNKNOWN
+        }
+      );
     }
+    knownOrderId = orderId;
 
-    if (order.status === 'closed') {
-      return {
-        status: 'filled',
-        order,
-        entryPrice: order.average || order.price || targetPrice
-      };
+    const initialStatus = String(order?.status || '').toLowerCase().trim();
+    const initialHasFilled = order?.filled !== undefined && order?.filled !== null;
+    const initialFilledNum = initialHasFilled ? Number(order.filled) : undefined;
+    const initialIsNonPositiveFilled = initialHasFilled && Number.isFinite(initialFilledNum) && initialFilledNum! <= 0;
+
+    if ((initialStatus === 'closed' || initialStatus === 'filled') && !initialIsNonPositiveFilled) {
+      const fillPrice = extractActualFillPrice(order, { allowOrderPriceFallbackForClosedLimit: true });
+      if (fillPrice !== undefined) {
+        return attachOteMeta(
+          {
+            status: 'filled',
+            order,
+            entryPrice: fillPrice
+          },
+          { orderId, needsReconciliation: false }
+        );
+      }
     }
 
     const startedAtMs = Date.now();
@@ -952,22 +1473,43 @@ export async function executeLimitOrderWithTimeout(
         effectiveDeps
       );
 
-      if (fetchedOrder?.status === 'closed') {
-        return {
-          status: 'filled',
-          order: fetchedOrder,
-          entryPrice: fetchedOrder.average || fetchedOrder.price || targetPrice
-        };
+      const polledStatus = String(fetchedOrder?.status || '').toLowerCase().trim();
+      const polledHasFilled = fetchedOrder?.filled !== undefined && fetchedOrder?.filled !== null;
+      const polledFilledNum = polledHasFilled ? Number(fetchedOrder.filled) : undefined;
+      const polledIsZeroFilled = polledHasFilled && Number.isFinite(polledFilledNum) && polledFilledNum! === 0;
+      const polledIsNonPositiveFilled = polledHasFilled && Number.isFinite(polledFilledNum) && polledFilledNum! <= 0;
+
+      if ((polledStatus === 'closed' || polledStatus === 'filled') && !polledIsNonPositiveFilled) {
+        const fillPrice = extractActualFillPrice(fetchedOrder, { allowOrderPriceFallbackForClosedLimit: true });
+        if (fillPrice !== undefined) {
+          return attachOteMeta(
+            {
+              status: 'filled',
+              order: fetchedOrder,
+              entryPrice: fillPrice
+            },
+            { orderId, needsReconciliation: false }
+          );
+        }
       }
 
-      if (fetchedOrder?.status === 'canceled' || fetchedOrder?.status === 'rejected') {
-        return {
-          status: 'error',
-          error: `Order ${orderId} was ${fetchedOrder.status} externally`
-        };
+      if (polledStatus === 'canceled' || polledStatus === 'cancelled' || polledStatus === 'rejected' || polledStatus === 'expired') {
+        const needsReconciliation = !polledIsZeroFilled;
+        return attachOteMeta(
+          {
+            status: 'error',
+            error: `Order ${orderId} was ${fetchedOrder.status} externally`
+          },
+          {
+            orderId,
+            needsReconciliation,
+            reason: needsReconciliation ? ORDER_OUTCOME_UNKNOWN : `ORDER_${polledStatus.toUpperCase()}`
+          }
+        );
       }
     }
 
+    let cancelSucceeded = false;
     try {
       await executeWithRetry(
         () => client.cancelOrder(orderId, formattedSymbol),
@@ -975,14 +1517,65 @@ export async function executeLimitOrderWithTimeout(
         effectiveDeps,
         1
       );
+      cancelSucceeded = true;
     } catch (_) {
-      // Игнорируем ошибку отмены (ордер мог исполниться в последний момент)
+      cancelSucceeded = false;
     }
 
-    return { status: 'timed_out' };
+    // Final post-cancel status check to catch late fills or prove zero-fill cancellation
+    let finalOrder: any = null;
+    if (typeof client.fetchOrder === 'function') {
+      try {
+        finalOrder = await client.fetchOrder(orderId, formattedSymbol);
+      } catch (_) {
+        finalOrder = null;
+      }
+    }
+
+    if (finalOrder && typeof finalOrder === 'object') {
+      const finalStatus = String(finalOrder.status || '').toLowerCase().trim();
+      const finalHasFilled = finalOrder.filled !== undefined && finalOrder.filled !== null;
+      const finalFilledNum = finalHasFilled ? Number(finalOrder.filled) : undefined;
+      const finalIsZeroFilled = finalHasFilled && Number.isFinite(finalFilledNum) && finalFilledNum! === 0;
+      const finalIsNonPositiveFilled = finalHasFilled && Number.isFinite(finalFilledNum) && finalFilledNum! <= 0;
+
+      if ((finalStatus === 'closed' || finalStatus === 'filled') && !finalIsNonPositiveFilled) {
+        const lateFillPrice = extractActualFillPrice(finalOrder, { allowOrderPriceFallbackForClosedLimit: true });
+        if (lateFillPrice !== undefined) {
+          return attachOteMeta(
+            {
+              status: 'filled',
+              order: finalOrder,
+              entryPrice: lateFillPrice
+            },
+            { orderId, needsReconciliation: false }
+          );
+        }
+      }
+
+      if (
+        cancelSucceeded &&
+        (finalStatus === 'canceled' || finalStatus === 'cancelled' || finalStatus === 'expired') &&
+        finalIsZeroFilled
+      ) {
+        return attachOteMeta(
+          { status: 'timed_out' },
+          { orderId, needsReconciliation: false, reason: 'OTE_TIMEOUT' }
+        );
+      }
+    }
+
+    return attachOteMeta(
+      { status: 'timed_out' },
+      { orderId, needsReconciliation: true, reason: ORDER_OUTCOME_UNKNOWN }
+    );
   } catch (err: any) {
     const errMsg = err?.message || String(err);
-    return { status: 'error', error: errMsg };
+    const errOrderId = normalizeOrderId(err?.orderId ?? err?.order?.id) || knownOrderId;
+    return attachOteMeta(
+      { status: 'error', error: errMsg },
+      { orderId: errOrderId, needsReconciliation: true, reason: ORDER_OUTCOME_UNKNOWN }
+    );
   }
 }
 

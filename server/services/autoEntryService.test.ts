@@ -304,4 +304,171 @@ describe('AutoEntryService - Canonical Unified Entry Pipeline', () => {
     expect(result.reason).toContain('CONSENSUS_REJECTED');
     expect(result.reason).toContain('< 68');
   });
+
+  describe('P0-1 Fail-closed AutoEntry lifecycle and orderId lineage invariants', () => {
+    it('11 & 15. Confirmed OPEN persists PENDING_OPEN before exchange call, then OPEN with exact orderId across trade and decisionBundle', async () => {
+      const port = createMockPort();
+      const callSequence: string[] = [];
+      const origSave = port.saveTradeDB;
+      port.saveTradeDB = vi.fn(async (trade: any, immediate?: boolean) => {
+        callSequence.push(`save:${trade.status}`);
+        return origSave(trade, immediate);
+      });
+      port.executeRealOpenOnExchange = vi.fn(async () => {
+        callSequence.push('exchange:open');
+        return { success: true, entryPrice: 65123.4, orderId: 'weex-ord-confirmed-77' };
+      });
+
+      const decisionBundle: any = { correlationId: 'corr_p01_11', events: [] };
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          stopLoss: 66000,
+          takeProfit: 62000,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.executed).toBe(true);
+      expect(result.status).toBe('OPEN');
+      expect(result.trade.exchangeOrderId).toBe('weex-ord-confirmed-77');
+      expect(decisionBundle.lifecycleStatus).toBe('OPEN');
+      expect(decisionBundle.tradeResult.orderId).toBe('weex-ord-confirmed-77');
+      expect(decisionBundle.tradeResult.status).toBe('OPEN');
+      expect(result.trade.history.map((h: any) => h.type)).toEqual(['PENDING_OPEN', 'OPEN']);
+      expect(callSequence[0]).toBe('save:PENDING_OPEN');
+      expect(callSequence[1]).toBe('exchange:open');
+      expect(callSequence[2]).toBe('save:OPEN');
+      expect(port.setRealTradeSlTpOnExchange).toHaveBeenCalledTimes(1);
+    });
+
+    it('12. AutoEntry receiving success=true WITHOUT orderId fails closed to OPEN_UNKNOWN and skips SL/TP', async () => {
+      const port = createMockPort();
+      port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({ success: true, entryPrice: 65000 });
+      const decisionBundle: any = { correlationId: 'corr_p01_12', events: [] };
+
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          stopLoss: 66000,
+          takeProfit: 62000,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.executed).toBe(false);
+      expect(result.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.needsReconciliation).toBe(true);
+      expect(result.trade.closeTime).toBeUndefined();
+      expect(result.trade.closePrice).toBeUndefined();
+      expect(result.trade.pnl).toBeUndefined();
+      expect(decisionBundle.lifecycleStatus).toBe('OPEN_UNKNOWN');
+      expect(decisionBundle.tradeResult.status).toBe('OPEN_UNKNOWN');
+      expect(decisionBundle.tradeResult.needsReconciliation).toBe(true);
+      expect(port.setRealTradeSlTpOnExchange).not.toHaveBeenCalled();
+    });
+
+    it('13. AutoEntry receiving ORDER_OUTCOME_UNKNOWN with known orderId preserves orderId across trade & decisionBundle and skips SL/TP', async () => {
+      const port = createMockPort();
+      port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({
+        success: false,
+        needsReconciliation: true,
+        reason: 'ORDER_OUTCOME_UNKNOWN',
+        orderId: 'weex-ord-unk-55',
+        error: 'fetchOrder failed after createOrder'
+      });
+      const decisionBundle: any = { correlationId: 'corr_p01_13', events: [] };
+
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          stopLoss: 66000,
+          takeProfit: 62000,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.executed).toBe(false);
+      expect(result.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.needsReconciliation).toBe(true);
+      expect(result.trade.exchangeOrderId).toBe('weex-ord-unk-55');
+      expect(result.trade.closeTime).toBeUndefined();
+      expect(result.trade.closePrice).toBeUndefined();
+      expect(result.trade.pnl).toBeUndefined();
+      expect(decisionBundle.lifecycleStatus).toBe('OPEN_UNKNOWN');
+      expect(decisionBundle.tradeResult).toMatchObject({
+        status: 'OPEN_UNKNOWN',
+        orderId: 'weex-ord-unk-55',
+        needsReconciliation: true
+      });
+      expect(port.setRealTradeSlTpOnExchange).not.toHaveBeenCalled();
+    });
+
+    it('14. AutoEntry receiving explicit INSUFFICIENT_MARGIN transitions to CANCELLED without needsReconciliation', async () => {
+      const port = createMockPort();
+      port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({
+        success: false,
+        needsReconciliation: false,
+        reason: 'INSUFFICIENT_MARGIN',
+        error: 'INSUFFICIENT_MARGIN'
+      });
+      const decisionBundle: any = { correlationId: 'corr_p01_14', events: [] };
+
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.executed).toBe(false);
+      expect(result.status).toBe('CANCELLED');
+      expect(result.trade.status).toBe('CANCELLED');
+      expect(result.trade.needsReconciliation).toBeUndefined();
+      expect(decisionBundle.lifecycleStatus).toBe('CANCELLED');
+      expect(port.setRealTradeSlTpOnExchange).not.toHaveBeenCalled();
+    });
+
+    it('17. Virtual SPOT and FUTURES OPEN continue working without requiring exchange orderId', async () => {
+      const port = createMockPort();
+      const resSpot = await runCanonicalAutoEntry(
+        {
+          symbol: 'SOLUSDT',
+          isReal: false,
+          marketInput: baseLongInput,
+          calculatedAmount: 50,
+          leverage: 1
+        },
+        port
+      );
+
+      expect(resSpot.executed).toBe(true);
+      expect(resSpot.status).toBe('OPEN');
+      expect(resSpot.trade.exchangeOrderId).toBeUndefined();
+      expect(port.executeRealOpenOnExchange).not.toHaveBeenCalled();
+    });
+  });
 });
+

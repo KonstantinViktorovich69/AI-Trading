@@ -497,5 +497,326 @@ describe('executeSingleAccountOpen and executeRealOpenOnExchange with OTE', () =
     expect(res.success).toBe(true);
     expect(res.entryPrice).toBe(97.5);
   });
+
+  describe('P0-1 Fail-closed confirmation, orderId propagation & multi-account invariants', () => {
+    it('1. WEEX code=200/msg=success exception without order payload -> OPEN_UNKNOWN/needsReconciliation, createOrder called once', async () => {
+      mockClientInstance.createOrder.mockRejectedValue(new Error('weex {"code":"200","msg":"success"}'));
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(res.success).toBe(false);
+      expect(res.needsReconciliation).toBe(true);
+      expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+      expect(res.orderId).toBeUndefined();
+    });
+
+    it('2. createOrder returns object without order.id -> not OPEN, not CANCELLED, needsReconciliation=true, createOrder called once', async () => {
+      mockClientInstance.createOrder.mockResolvedValue({
+        status: 'closed',
+        average: 101.2
+      });
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(res.success).toBe(false);
+      expect(res.needsReconciliation).toBe(true);
+      expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+      expect(res.orderId).toBeUndefined();
+    });
+
+    it('3. Timeout/network failure during createOrder -> needsReconciliation=true, createOrder called once (no blind retry)', async () => {
+      mockClientInstance.createOrder.mockRejectedValue(new Error('ETIMEDOUT: socket hang up during order create'));
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'SHORT',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(res.success).toBe(false);
+      expect(res.needsReconciliation).toBe(true);
+      expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+    });
+
+    it('4. Order with valid id and confirmed execution -> success=true, orderId returned, entryPrice from cost/filled (not ticker price)', async () => {
+      mockClientInstance.fetchTicker.mockResolvedValue({ last: 100 });
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-mkt-cost-filled',
+        status: 'closed',
+        filled: 10,
+        cost: 1035
+      });
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(mockClientInstance.fetchOrder).not.toHaveBeenCalled();
+      expect(res.success).toBe(true);
+      expect(res.orderId).toBe('ord-mkt-cost-filled');
+      expect(res.entryPrice).toBeCloseTo(103.5, 6);
+      expect(res.needsReconciliation).toBe(false);
+    });
+
+    it('5 & 6. createOrder returns id with open/unconfirmed fill -> bounded fetchOrder confirms closed -> OPEN with orderId & actual fill price', async () => {
+      mockClientInstance.fetchTicker.mockResolvedValue({ last: 100 });
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-needs-fetch-1',
+        status: 'open',
+        price: 100
+      });
+      mockClientInstance.fetchOrder.mockResolvedValue({
+        id: 'ord-needs-fetch-1',
+        status: 'closed',
+        average: 102.75
+      });
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(mockClientInstance.fetchOrder).toHaveBeenCalledWith('ord-needs-fetch-1', 'BTC/USDT');
+      expect(res.success).toBe(true);
+      expect(res.orderId).toBe('ord-needs-fetch-1');
+      expect(res.entryPrice).toBe(102.75);
+      expect(res.needsReconciliation).toBe(false);
+    });
+
+    it('7. fetchOrder fails or remains open/no fill price -> OPEN_UNKNOWN, orderId preserved, needsReconciliation=true', async () => {
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-fetch-fail-99',
+        status: 'open'
+      });
+      mockClientInstance.fetchOrder.mockRejectedValue(new Error('ETIMEDOUT fetching order'));
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(mockClientInstance.fetchOrder).toHaveBeenCalledTimes(1);
+      expect(res.success).toBe(false);
+      expect(res.orderId).toBe('ord-fetch-fail-99');
+      expect(res.needsReconciliation).toBe(true);
+      expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+    });
+
+    it('8. Definite rejected/cancelled/expired with filled=0 -> proven non-fill without needsReconciliation', async () => {
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-cancelled-zero',
+        status: 'canceled',
+        filled: 0
+      });
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.needsReconciliation).toBe(false);
+      expect(res.reason).not.toBe('ORDER_OUTCOME_UNKNOWN');
+      expect(res.orderId).toBe('ord-cancelled-zero');
+    });
+
+    it('9. Partial fill with subsequent cancel -> NOT safe CANCELLED, requires reconciliation with orderId saved', async () => {
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-partial-cancel',
+        status: 'canceled',
+        filled: 0.4,
+        average: 100.5
+      });
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.needsReconciliation).toBe(true);
+      expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+      expect(res.orderId).toBe('ord-partial-cancel');
+    });
+
+    it('10. Multi-account: propagates primary orderId and blocks overall OPEN when any account is unknown', async () => {
+      const multiDeps = {
+        isRealTradingAllowed: () => true,
+        getGlobalSettings: () => ({
+          exchangeApiConfig: {
+            name: 'PrimaryAcc',
+            exchange: 'weex',
+            apiKey: 'key_primary',
+            apiSecret: 'sec_primary',
+            isEnabled: true,
+            multiAccounts: [
+              {
+                id: 'copy_1',
+                name: 'CopyAcc1',
+                exchange: 'weex',
+                apiKey: 'key_copy_1',
+                apiSecret: 'sec_copy_1',
+                isEnabled: true
+              }
+            ]
+          }
+        }),
+        formatFuturesSymbol: (s: string) => s,
+        enrichExchangeError: (err: any) => err?.message || String(err)
+      };
+
+      // Case A: Both confirmed -> overall OPEN with primary orderId and both accountOutcomes
+      mockClientInstance.createOrder
+        .mockResolvedValueOnce({ id: 'ord-acc-1', status: 'closed', average: 101 })
+        .mockResolvedValueOnce({ id: 'ord-acc-2', status: 'closed', average: 101.2 });
+
+      const bothOk = await executeRealOpenOnExchange('BTC/USDT', 'LONG', 100, 10, undefined, undefined, multiDeps);
+      expect(bothOk.success).toBe(true);
+      expect(bothOk.orderId).toBe('ord-acc-1');
+      expect(bothOk.multiAccountExecutedCount).toBe(2);
+      expect(bothOk.totalConfiguredAccounts).toBe(2);
+      expect(bothOk.accountOutcomes?.map((a) => a.orderId)).toEqual(['ord-acc-1', 'ord-acc-2']);
+
+      // Case B: Mixed confirmed (acc1) + unknown (acc2 timeout) -> NOT overall OPEN, needsReconciliation=true, preserves IDs
+      vi.clearAllMocks();
+      resetCcxtClientPool();
+      mockClientInstance.market.mockImplementation((s: string) => mockClientInstance.markets[s] || { contractSize: 1, limits: { amount: { min: 0.001 } } });
+      mockClientInstance.loadMarkets.mockResolvedValue({});
+      mockClientInstance.fetchTicker.mockResolvedValue({ last: 100 });
+      mockClientInstance.amountToPrecision.mockImplementation((_sym: string, amt: number) => String(amt));
+      mockClientInstance.createOrder
+        .mockResolvedValueOnce({ id: 'ord-acc-1-ok', status: 'closed', average: 101 })
+        .mockRejectedValueOnce(new Error('ETIMEDOUT on copy account'));
+
+      const mixed = await executeRealOpenOnExchange('BTC/USDT', 'LONG', 100, 10, undefined, undefined, multiDeps);
+      expect(mixed.success).toBe(false);
+      expect(mixed.needsReconciliation).toBe(true);
+      expect(mixed.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+      expect(mixed.orderId).toBe('ord-acc-1-ok');
+      expect(mixed.multiAccountExecutedCount).toBe(1);
+      expect(mixed.totalConfiguredAccounts).toBe(2);
+      expect(mixed.accountOutcomes?.find((a) => a.orderId === 'ord-acc-1-ok')?.success).toBe(true);
+      expect(mixed.accountOutcomes?.some((a) => a.needsReconciliation === true)).toBe(true);
+    });
+
+    it('16a. OTE: detects fill right before/during cancel via final fetchOrder and returns OPEN with orderId', async () => {
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-ote-late-fill',
+        status: 'open'
+      });
+      // Poll check sees open; post-cancel final fetchOrder sees closed/filled!
+      mockClientInstance.fetchOrder
+        .mockResolvedValueOnce({ id: 'ord-ote-late-fill', status: 'open' })
+        .mockResolvedValueOnce({ id: 'ord-ote-late-fill', status: 'closed', average: 98.1 });
+      mockClientInstance.cancelOrder.mockRejectedValue(new Error('Order already filled'));
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps(),
+        { targetPrice: 98.2, timeoutMs: 15, pollIntervalMs: 5 }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.orderId).toBe('ord-ote-late-fill');
+      expect(res.entryPrice).toBe(98.1);
+      expect(res.needsReconciliation).toBe(false);
+    });
+
+    it('16b. OTE: when cancelOrder fails and fill cannot be excluded, returns needsReconciliation=true instead of safe CANCELLED', async () => {
+      mockClientInstance.createOrder.mockResolvedValue({
+        id: 'ord-ote-ambig',
+        status: 'open'
+      });
+      mockClientInstance.fetchOrder.mockResolvedValue({
+        id: 'ord-ote-ambig',
+        status: 'open'
+      });
+      mockClientInstance.cancelOrder.mockRejectedValue(new Error('Order already filled or not found'));
+
+      const res = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps(),
+        { targetPrice: 98.2, timeoutMs: 15, pollIntervalMs: 5 }
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.needsReconciliation).toBe(true);
+      expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+      expect(res.orderId).toBe('ord-ote-ambig');
+    });
+  });
 });
+
 
