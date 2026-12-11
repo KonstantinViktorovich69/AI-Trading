@@ -1,9 +1,26 @@
-import ccxt, { Exchange } from 'ccxt';
 import { manageActiveTrades, VirtualTradeEngineDependencies } from './virtualTradeEngine.ts';
 import { getUnifiedTradeClosePnl } from '../quant.ts';
 import { getCostModel, getShadowTakerCostModel } from './costModel.ts';
 import { applyPendingGapsToOpenTrades, recordGap, getRecordedGaps } from './heartbeatService.ts';
 import { PROCESS_STARTED_AT } from './buildInfo.ts';
+import { normalizeOrderId, extractActualFillPrice, ORDER_OUTCOME_UNKNOWN } from './realTradeEngine.ts';
+
+function sanitizeCloseError(err: unknown): string | undefined {
+  if (err === undefined || err === null) return undefined;
+  let msg: string;
+  if (typeof err === 'string') {
+    msg = err;
+  } else if (err instanceof Error) {
+    msg = err.message || err.name;
+  } else if (typeof err === 'object') {
+    const candidate = (err as any).message ?? (err as any).error ?? (err as any).reason;
+    msg = typeof candidate === 'string' ? candidate : '[error object]';
+  } else {
+    msg = String(err);
+  }
+  const trimmed = msg.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 500) : undefined;
+}
 
 let hasCheckedEstimatedRestartGap = false;
 
@@ -27,8 +44,8 @@ export interface TradeManagerServiceDependencies {
   saveKnowledgeDB: (rule: any) => void;
   sendTelegramMessage: (text: string) => void;
   emitSignalsUpdated: () => void;
-  executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => Promise<any>;
-  executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => Promise<any>;
+  executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) => Promise<any>;
+  executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number, options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) => Promise<any>;
   executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   runAiGeneration: (params: any) => Promise<{ text?: string }>;
@@ -244,18 +261,25 @@ export class TradeManagerService {
     if (this.isCircuitBreakerActive) return;
     this.isCircuitBreakerActive = true;
     console.log(`[CIRCUIT BREAKER] 🛑 TRIGGERED: ${reason}`);
-    
-    const isRealDrawdown = reason.toLowerCase().includes('real') || reason.toLowerCase().includes('реальн');
-    const alertText = isRealDrawdown 
-      ? `💥 <b>CRITICAL CIRCUIT BREAKER TRIGGERED!</b>\n\nReason: ${reason}\n\nActions taken:\n1. All active REAL positions are being forcibly market-closed (virtual paper positions bypass this to protect simulator training).\n2. All limit and DCA grid orders on the exchange are being canceled.\n3. Trading has been completely locked until the daily reset.`
-      : `💥 <b>CRITICAL CIRCUIT BREAKER TRIGGERED!</b>\n\nReason: ${reason}\n\nActions taken:\n1. All active paper and real positions are being forcibly market-closed.\n2. All limit and DCA grid orders on the exchange are being canceled.\n3. Trading has been completely locked until the daily reset.`;
-    this.deps.sendTelegramMessage(alertText);
-    
-    // 1. Force close paper positions
+
     const virtualTrades = this.deps.getVirtualTrades();
+    const hasOpenReal = Array.isArray(virtualTrades) && virtualTrades.some(t => t && t.status === 'OPEN' && t.isReal);
+    const isRealDrawdown = reason.toLowerCase().includes('real') || reason.toLowerCase().includes('реальн');
+    const alertText = isRealDrawdown
+      ? `💥 <b>CRITICAL CIRCUIT BREAKER TRIGGERED!</b>\n\nReason: ${reason}\n\nActions taken:\n1. Attempting market-close of active REAL positions (virtual paper positions bypass this to protect simulator training).\n2. Sanctioned open orders on the exchange are being canceled.\n3. Trading has been completely locked until the daily reset.`
+      : (hasOpenReal
+        ? `💥 <b>CRITICAL CIRCUIT BREAKER TRIGGERED!</b>\n\nReason: ${reason}\n\nActions taken:\n1. Active paper positions are closed; attempting confirmed market-close for active REAL positions.\n2. Sanctioned open orders on the exchange are being canceled.\n3. Trading has been completely locked until the daily reset.`
+        : `💥 <b>CRITICAL CIRCUIT BREAKER TRIGGERED!</b>\n\nReason: ${reason}\n\nActions taken:\n1. All active paper positions have been forcibly closed.\n2. All limit and DCA grid orders on the exchange are being canceled.\n3. Trading has been completely locked until the daily reset.`);
+    this.deps.sendTelegramMessage(alertText);
+
+    // 1. Force close paper positions ONLY (NEVER mark real positions CLOSED pre-confirmation!)
     const currentSettings = this.deps.getGlobalSettings ? this.deps.getGlobalSettings() : {};
     for (const t of virtualTrades) {
       if (t.status === 'OPEN') {
+        if (t.isReal) {
+          continue;
+        }
+
         // Если включен режим виртуального баланса и автопилот, виртуальные позиции никогда не закрываются брейкером
         if (currentSettings?.isAutopilotEnabled && currentSettings?.tradingMode === 'virtual' && !t.isReal) {
            console.log(`[CB] Пропуск принудительного закрытия для виртуальной сделки ${t.symbol}: активен режим виртуального баланса и автопилот.`);
@@ -268,18 +292,17 @@ export class TradeManagerService {
            console.log(`[CB] Пропуск принудительного закрытия для виртуальной сделки ${t.symbol}, т.к. брейкер вызван просадкой РЕАЛЬНОГО баланса.`);
            continue;
         }
-        
+
         if (t.isAutoLearning) {
            console.log(`[CB] Пропуск принудительного закрытия для AUTO-LEARNING сделки ${t.symbol} для защиты данных обучения с подкреплением.`);
            continue;
         }
 
         t.status = 'CLOSED';
-        // АДДИТИВНО: Расчет реального PnL вместо фиксированных -100%, если доступна текущая цена
         const lastPrice = t.currentPrice || t.entryPrice;
         t.closePrice = lastPrice;
         t.closeTime = Date.now();
-        
+
         const costModel = getCostModel(this.deps.getGlobalSettings());
         const takerCostModel = getShadowTakerCostModel(costModel);
         const { pnlUsd, grossPnlUsd, feeUsd, slippageUsd, leveragedPct } = getUnifiedTradeClosePnl(t.side, t.entryPrice, lastPrice, t.amount || 0, t.leverage || 1, costModel);
@@ -292,73 +315,280 @@ export class TradeManagerService {
         t.costModelVersion = costModel.version || 2;
         t.netPnlTakerFeeUsd = Number(takerRes.pnlUsd.toFixed(6));
         t.netPnlTakerFee = (t.amount || 0) > 0 ? Number(((takerRes.pnlUsd / t.amount) * 100).toFixed(4)) : Number(Math.max(-100, takerRes.pnlPercent).toFixed(4));
-        
+
         t.closeReason = `Forced close by Circuit Breaker: ${reason}`;
         t.notes = t.closeReason;
         this.deps.saveTradeDB(t);
       }
     }
-    
-    // 2. Force close real positions & cancel orders
+
+    // 2. Fail-closed force close for sanctioned open REAL positions via canonical close engine (NO direct createOrder!)
+    const confirmedRealSymbols: string[] = [];
+    const unknownRealSymbols: string[] = [];
+    const notExecutedRealSymbols: string[] = [];
+
+    const sanctionedRealTrades = Array.isArray(virtualTrades)
+      ? virtualTrades.filter(
+          (t: any) =>
+            t &&
+            t.status === 'OPEN' &&
+            t.isReal &&
+            !t.isExternal &&
+            !t.isExchangeManual &&
+            t.mode !== 'EXTERNAL' &&
+            !t.id?.toString().includes('-external')
+        )
+      : [];
+
+    for (const t of sanctionedRealTrades) {
+      if (t.closeState === 'PENDING') {
+        t.closeState = 'OPEN_UNKNOWN';
+        t.needsReconciliation = true;
+        t.closeNeedsReconciliation = true;
+        if (!t.closeReason) {
+          t.closeReason = 'PENDING_CLOSE_REQUIRES_RECONCILIATION';
+        }
+        try {
+          await this.deps.saveTradeDB(t, true);
+        } catch {}
+        unknownRealSymbols.push(t.symbol);
+        continue;
+      }
+
+      if (t.closeNeedsReconciliation === true || t.closeState === 'OPEN_UNKNOWN' || t.closeState === 'UNKNOWN') {
+        unknownRealSymbols.push(t.symbol);
+        continue;
+      }
+
+      const closeAttemptId = `cb_${t.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const prevCloseAttemptId = t.closeAttemptId;
+      const prevCloseKind = t.closeKind;
+      const prevCloseRequestedAt = t.closeRequestedAt;
+
+      t.closeAttemptId = closeAttemptId;
+      t.closeState = 'PENDING';
+      t.closeKind = 'FULL';
+      t.closeRequestedAt = Date.now();
+      t.closeNeedsReconciliation = false;
+
+      let intentSaved = false;
+      try {
+        await this.deps.saveTradeDB(t, true);
+        intentSaved = true;
+      } catch (saveErr: any) {
+        t.status = 'OPEN';
+        t.closeState = 'NOT_EXECUTED';
+        t.closeNeedsReconciliation = false;
+        t.closeReason = 'DURABLE_CLOSE_INTENT_SAVE_FAILED';
+        t.closeError = sanitizeCloseError(saveErr) || 'DURABLE_CLOSE_INTENT_SAVE_FAILED';
+        t.closeAttemptId = prevCloseAttemptId;
+        t.closeKind = prevCloseKind;
+        t.closeRequestedAt = prevCloseRequestedAt;
+        notExecutedRealSymbols.push(t.symbol);
+      }
+
+      if (!intentSaved) continue;
+
+      let res: any;
+      let closeThrownErr: any = null;
+      try {
+        res = await this.deps.executeRealCloseOnExchange(t.symbol, t.side, {
+          closeAttemptId,
+          correlationId: t.correlationId
+        });
+      } catch (e: any) {
+        closeThrownErr = e;
+        console.log(`[CB] Error delegating close for ${t.symbol}:`, e?.message || e);
+      }
+
+      const closeOrderId = res ? normalizeOrderId(res.orderId ?? res.data?.id) : undefined;
+      const actualClosePrice = res
+        ? ((typeof res.closePrice === 'number' && Number.isFinite(res.closePrice) && res.closePrice > 0)
+          ? res.closePrice
+          : extractActualFillPrice(res.data))
+        : undefined;
+      const filledNum = Number(res?.filledContracts ?? res?.data?.filled);
+      const remainingOk = res?.remainingContracts === undefined || Number(res.remainingContracts) === 0;
+      const isConfirmedFull =
+        !closeThrownErr &&
+        Boolean(res) &&
+        res.success === true &&
+        res.executionState === 'CONFIRMED_FULL_CLOSE' &&
+        res.needsReconciliation !== true &&
+        Boolean(closeOrderId) &&
+        typeof actualClosePrice === 'number' &&
+        Number.isFinite(actualClosePrice) &&
+        actualClosePrice > 0 &&
+        Number.isFinite(filledNum) &&
+        filledNum > 0 &&
+        remainingOk;
+
+      if (isConfirmedFull) {
+        t.status = 'CLOSED';
+        t.closeState = 'CONFIRMED_FULL_CLOSE';
+        t.closeOrderId = closeOrderId;
+        t.closePrice = actualClosePrice!;
+        t.closePriceSource = 'ACTUAL_FILL';
+        t.closeTime = Date.now();
+        t.closeConfirmedAt = t.closeTime;
+        t.closeNeedsReconciliation = false;
+        t.needsReconciliation = false;
+        t.filledContracts = filledNum;
+        t.remainingContracts = 0;
+        if (typeof res.requestedContracts === 'number') t.requestedContracts = res.requestedContracts;
+        if (res.warning) t.closeWarning = sanitizeCloseError(res.warning);
+
+        const costModel = getCostModel(this.deps.getGlobalSettings());
+        const takerCostModel = getShadowTakerCostModel(costModel);
+        const { pnlUsd, grossPnlUsd, feeUsd, slippageUsd, leveragedPct } = getUnifiedTradeClosePnl(
+          t.side,
+          t.entryPrice,
+          actualClosePrice!,
+          t.amount || 0,
+          t.leverage || 1,
+          costModel
+        );
+        const takerRes = getUnifiedTradeClosePnl(
+          t.side,
+          t.entryPrice,
+          actualClosePrice!,
+          t.amount || 0,
+          t.leverage || 1,
+          takerCostModel
+        );
+        if (!t.history) t.history = [];
+        t.history.push({
+          time: t.closeTime,
+          type: 'CLOSE',
+          price: actualClosePrice!,
+          amount: t.amount || 0,
+          realizedPnlUsd: pnlUsd
+        });
+
+        let totalPnlUsd = 0;
+        let totalGrossPnlUsd = 0;
+        let totalFeeUsd = 0;
+        let totalSlippageUsd = 0;
+        let totalTakerPnlUsd = 0;
+        const initialTradeAmount = t.initialAmount || t.amount || 0;
+        if (!t.initialAmount && initialTradeAmount > 0) t.initialAmount = initialTradeAmount;
+        for (const h of t.history) {
+          if (h && h.type === 'CLOSE') {
+            const cRes = getUnifiedTradeClosePnl(t.side, t.entryPrice, h.price, h.amount, t.leverage || 1, costModel);
+            totalPnlUsd += cRes.pnlUsd;
+            totalGrossPnlUsd += cRes.grossPnlUsd ?? 0;
+            totalFeeUsd += cRes.feeUsd ?? 0;
+            totalSlippageUsd += cRes.slippageUsd ?? 0;
+            const cTaker = getUnifiedTradeClosePnl(t.side, t.entryPrice, h.price, h.amount, t.leverage || 1, takerCostModel);
+            totalTakerPnlUsd += cTaker.pnlUsd;
+          }
+        }
+
+        t.pnl = totalPnlUsd;
+        t.pnlPercent = initialTradeAmount > 0 ? (totalPnlUsd / initialTradeAmount) * 100 : Math.max(-100, leveragedPct);
+        t.grossPnlUsd = totalGrossPnlUsd;
+        t.feeUsd = totalFeeUsd;
+        t.slippageUsd = totalSlippageUsd;
+        t.costModelVersion = costModel.version || 2;
+        t.netPnlTakerFeeUsd = Number(totalTakerPnlUsd.toFixed(6));
+        t.netPnlTakerFee = initialTradeAmount > 0
+          ? Number(((totalTakerPnlUsd / initialTradeAmount) * 100).toFixed(4))
+          : Number(Math.max(-100, takerRes.pnlPercent).toFixed(4));
+        t.outcome = t.pnlPercent > 0 ? 1 : 0;
+        t.closeReason = `Forced close by Circuit Breaker: ${reason}`;
+        t.notes = t.closeReason;
+
+        try {
+          await this.deps.saveTradeDB(t, true);
+        } catch {}
+        confirmedRealSymbols.push(t.symbol);
+      } else if (!closeThrownErr && res && res.executionState === 'NOT_EXECUTED' && res.needsReconciliation === false) {
+        t.status = 'OPEN';
+        t.closeState = 'NOT_EXECUTED';
+        t.closeNeedsReconciliation = false;
+        t.closeReason = res.reason || 'CLOSE_NOT_EXECUTED';
+        t.closeError = sanitizeCloseError(res.error);
+        try {
+          await this.deps.saveTradeDB(t, true);
+        } catch {}
+        notExecutedRealSymbols.push(t.symbol);
+      } else {
+        const isMalformed = !closeThrownErr && res?.success === true;
+        const failReason = res?.reason || (isMalformed ? 'MALFORMED_CLOSE_CONFIRMATION' : ORDER_OUTCOME_UNKNOWN);
+        const failErr = sanitizeCloseError(closeThrownErr || res?.error) || failReason;
+
+        t.status = 'OPEN';
+        t.closeState = 'OPEN_UNKNOWN';
+        t.needsReconciliation = true;
+        t.closeNeedsReconciliation = true;
+        if (closeOrderId) t.closeOrderId = closeOrderId;
+        t.closeReason = failReason;
+        t.closeError = failErr;
+        if (typeof res?.requestedContracts === 'number') t.requestedContracts = res.requestedContracts;
+        if (Number.isFinite(filledNum) && filledNum > 0) t.filledContracts = filledNum;
+        if (typeof res?.remainingContracts === 'number') t.remainingContracts = res.remainingContracts;
+        if (res?.warning) t.closeWarning = sanitizeCloseError(res.warning);
+        try {
+          await this.deps.saveTradeDB(t, true);
+        } catch {}
+        unknownRealSymbols.push(t.symbol);
+      }
+    }
+
+    // 3. Cancel sanctioned open orders read/cancel-only via getCcxtClient (NO new ccxt client construction, NO createOrder)
     try {
       const globalSettings = this.deps.getGlobalSettings();
       const config = globalSettings?.exchangeApiConfig;
       if (config && config.isEnabled && config.apiKey) {
-        const exClass = ccxt.weex as typeof ccxt.Exchange;
-        if (exClass) {
-          const client = new exClass({
-            apiKey: config.apiKey,
-            secret: config.apiSecret,
-            password: config.password,
-            enableRateLimit: true,
-            options: { defaultType: 'swap' },
-            headers: this.deps.WEEX_HEADERS
-          });
-          
-          await client.loadMarkets().catch(() => {});
-          
-          // 1. Cancel all open orders on the exchange
+        const client = this.deps.getCcxtClient(config);
+        if (client) {
           try {
+            if (!client.markets || Object.keys(client.markets).length === 0) {
+              await client.loadMarkets?.().catch(() => {});
+            }
             const openOrders = await client.fetchOpenOrders().catch(() => []);
             for (const order of openOrders) {
-               const orderSymbol = order.symbol || '';
-               const isSanctioned = virtualTrades.some(t => t.status === 'OPEN' && t.isReal && !t.isExternal && !t.isExchangeManual && t.mode !== 'EXTERNAL' && t.symbol.replace(/[\/:]/g, '').toUpperCase() === orderSymbol.replace(/[\/:]/g, '').toUpperCase());
-               if (!isSanctioned) {
-                  console.log(`[CB] Skipping order cancellation for manual external symbol: ${orderSymbol}`);
-                  continue;
-               }
-               await client.cancelOrder(order.id, order.symbol).catch((oErr) => console.log(`[CB] Failed to cancel order ${order.id}: ${oErr.message}`));
+              const orderSymbol = order.symbol || '';
+              const isSanctioned = virtualTrades.some(
+                t =>
+                  t.isReal &&
+                  !t.isExternal &&
+                  !t.isExchangeManual &&
+                  t.mode !== 'EXTERNAL' &&
+                  !t.id?.toString().includes('-external') &&
+                  t.symbol.replace(/[\/:]/g, '').toUpperCase() === orderSymbol.replace(/[\/:]/g, '').toUpperCase()
+              );
+              if (!isSanctioned) {
+                console.log(`[CB] Skipping order cancellation for manual external symbol: ${orderSymbol}`);
+                continue;
+              }
+              await client.cancelOrder(order.id, order.symbol).catch((oErr: any) =>
+                console.log(`[CB] Failed to cancel order ${order.id}: ${oErr?.message || oErr}`)
+              );
             }
           } catch (oE: any) {
             console.log(`[CB] Cancel orders failure: ${oE?.message}`);
           }
-          
-          // 2. Close active futures positions
-          try {
-            const positions = await client.fetchPositions().catch(() => []);
-            for (const pos of positions) {
-               const amt = Number(pos.contracts || pos.amount || 0);
-               if (amt > 0) {
-                 const symbol = pos.symbol;
-                 const isSanctioned = virtualTrades.some(t => t.status === 'OPEN' && t.isReal && !t.isExternal && !t.isExchangeManual && t.mode !== 'EXTERNAL' && t.symbol.replace(/[\/:]/g, '').toUpperCase() === symbol.replace(/[\/:]/g, '').toUpperCase());
-                 if (!isSanctioned) {
-                    console.log(`[CB] Skipping force-close for manual external symbol position: ${symbol}`);
-                    continue;
-                 }
-                 const side = (pos.side === 'long' || pos.side === 'buy') ? 'sell' : 'buy';
-                 console.log(`[CB] Closing active position: ${symbol} ${side} ${amt}`);
-                 await client.createOrder(symbol, 'market', side, amt).catch((e: any) => console.log(`[CB] Failed to close position ${symbol}:`, e.message));
-               }
-            }
-          } catch (pE: any) {
-            console.log(`[CB] Positions close failure: ${pE?.message}`);
-          }
         }
       }
     } catch (err: any) {
-      console.error(`[CIRCUIT BREAKER] Error during exchange force-action execution:`, err.message);
+      console.error(`[CIRCUIT BREAKER] Error during exchange open order cancellation:`, err?.message || err);
     }
-    
+
+    if (confirmedRealSymbols.length > 0 || unknownRealSymbols.length > 0 || notExecutedRealSymbols.length > 0) {
+      const lines: string[] = ['📋 <b>Circuit Breaker REAL Close Report</b>'];
+      if (confirmedRealSymbols.length > 0) {
+        lines.push(`Confirmed closed: ${confirmedRealSymbols.join(', ')}`);
+      }
+      if (unknownRealSymbols.length > 0) {
+        lines.push(`⚠️ OPEN_UNKNOWN (manual reconciliation required): ${unknownRealSymbols.join(', ')}`);
+      }
+      if (notExecutedRealSymbols.length > 0) {
+        lines.push(`Not executed: ${notExecutedRealSymbols.join(', ')}`);
+      }
+      this.deps.sendTelegramMessage(lines.join('\n'));
+    }
+
     this.deps.saveBalanceDB();
   }
 

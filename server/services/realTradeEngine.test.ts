@@ -5,6 +5,8 @@ import {
   LimitOrderWithTimeoutParams,
   executeSingleAccountOpen,
   executeRealOpenOnExchange,
+  executeRealCloseOnExchange,
+  executeRealPartialCloseOnExchange,
   resetCcxtClientPool
 } from './realTradeEngine.ts';
 
@@ -972,5 +974,385 @@ describe('executeSingleAccountOpen and executeRealOpenOnExchange with OTE', () =
     });
   });
 });
+
+describe('P0-2 Fail-closed real full & partial close lifecycle', () => {
+  const baseMarket = {
+    symbol: 'BTC/USDT:USDT',
+    contractSize: 1,
+    precision: { amount: 0.001 },
+    limits: { amount: { min: 0.001 } }
+  };
+
+  let mockCloseClient: any;
+  let globalSettingsRef: any;
+  const originalCcxtWeex = (ccxt as any).weex;
+
+  const createCloseDeps = () => ({
+    isRealTradingAllowed: () => true,
+    getGlobalSettings: () => globalSettingsRef,
+    formatFuturesSymbol: (s: string) => (s.includes(':') ? s : `${s}:USDT`),
+    enrichExchangeError: (err: any) => err?.message || String(err)
+  });
+
+  beforeEach(() => {
+    resetCcxtClientPool();
+    vi.clearAllMocks();
+    delete process.env.OFFLINE_MODE;
+    delete process.env.TEST_MODE;
+
+    globalSettingsRef = {
+      exchangeApiConfig: {
+        name: 'PrimaryCloseAcc',
+        exchange: 'weex',
+        apiKey: 'close_key_1',
+        apiSecret: 'close_sec_1',
+        isEnabled: true
+      }
+    };
+
+    mockCloseClient = {
+      id: 'weex',
+      markets: {
+        'BTC/USDT:USDT': baseMarket,
+        'BTC/USDT': baseMarket
+      },
+      market: vi.fn((s: string) => mockCloseClient.markets[s] || baseMarket),
+      has: {
+        cancelAllOrders: true,
+        fetchOpenOrders: true,
+        setMarginMode: false,
+        setLeverage: false
+      },
+      loadMarkets: vi.fn().mockResolvedValue({}),
+      fetchPositions: vi.fn(),
+      fetchOpenOrders: vi.fn().mockResolvedValue([]),
+      cancelAllOrders: vi.fn().mockResolvedValue({}),
+      cancelOrder: vi.fn().mockResolvedValue({}),
+      createOrder: vi.fn(),
+      fetchOrder: vi.fn(),
+      amountToPrecision: vi.fn((_sym: string, amt: number) => String(Number(amt.toFixed(4))))
+    };
+
+    (ccxt as any).weex = class {
+      constructor() {
+        return mockCloseClient;
+      }
+    };
+  });
+
+  afterAll(() => {
+    (ccxt as any).weex = originalCcxtWeex;
+    resetCcxtClientPool();
+  });
+
+  it('1. Confirmed full close with average and zero remaining position', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+      .mockResolvedValueOnce([]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'close-ord-1',
+      status: 'closed',
+      average: 64123.5,
+      filled: 2,
+      price: 64000
+    });
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(mockCloseClient.createOrder).toHaveBeenCalledWith(
+      'BTC/USDT:USDT',
+      'market',
+      'sell',
+      2,
+      undefined,
+      expect.objectContaining({ reduceOnly: true })
+    );
+    expect(res.executionState).toBe('CONFIRMED_FULL_CLOSE');
+    expect(res.success).toBe(true);
+    expect(res.orderId).toBe('close-ord-1');
+    expect(res.closePrice).toBe(64123.5);
+    expect(res.filledContracts).toBe(2);
+    expect(res.remainingContracts).toBe(0);
+    expect(res.needsReconciliation).toBe(false);
+  });
+
+  it('2. Confirms close price via cost/filled when average is absent', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 4 }])
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 0 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'close-ord-cost-2',
+      status: 'closed',
+      filled: 4,
+      cost: 256400
+    });
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'SHORT', createCloseDeps());
+
+    expect(res.executionState).toBe('CONFIRMED_FULL_CLOSE');
+    expect(res.success).toBe(true);
+    expect(res.orderId).toBe('close-ord-cost-2');
+    expect(res.closePrice).toBeCloseTo(64100, 6);
+    expect(res.filledContracts).toBe(4);
+    expect(res.remainingContracts).toBe(0);
+    expect(res.needsReconciliation).toBe(false);
+  });
+
+  it('3. Rejects order.price without average or cost/filled -> UNKNOWN and needsReconciliation=true', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'close-ord-price-only',
+      status: 'closed',
+      price: 64500,
+      filled: 2
+    });
+    mockCloseClient.fetchOrder.mockResolvedValue({
+      id: 'close-ord-price-only',
+      status: 'closed',
+      price: 64500,
+      filled: 2
+    });
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(res.success).toBe(false);
+    expect(res.executionState).toBe('UNKNOWN');
+    expect(res.needsReconciliation).toBe(true);
+    expect(res.closePrice).toBeUndefined();
+    expect(res.orderId).toBe('close-ord-price-only');
+  });
+
+  it('4. Order response lacking orderId/fill/price -> UNKNOWN and needsReconciliation=true', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      status: 'closed',
+      filled: 2,
+      average: 64000
+    });
+
+    const res1: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(res1.success).toBe(false);
+    expect(res1.executionState).toBe('UNKNOWN');
+    expect(res1.needsReconciliation).toBe(true);
+
+    // Also when orderId exists & average exists, but filled is missing/zero
+    mockCloseClient.fetchPositions.mockResolvedValue([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'close-no-filled',
+      status: 'closed',
+      average: 64000
+    });
+    mockCloseClient.fetchOrder.mockResolvedValue({
+      id: 'close-no-filled',
+      status: 'closed',
+      average: 64000
+    });
+
+    const res2: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(res2.success).toBe(false);
+    expect(res2.executionState).toBe('UNKNOWN');
+    expect(res2.needsReconciliation).toBe(true);
+  });
+
+  it('5. Timeout after createOrder dispatch -> UNKNOWN and createOrder called strictly once', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    mockCloseClient.createOrder.mockRejectedValueOnce(new Error('ETIMEDOUT: socket hang up'));
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(res.success).toBe(false);
+    expect(res.executionState).toBe('UNKNOWN');
+    expect(res.needsReconciliation).toBe(true);
+  });
+
+  it('6. Synthetic WEEX 200/success error without order payload -> UNKNOWN and createOrder called once', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    mockCloseClient.createOrder.mockRejectedValueOnce(new Error('weex {"code":"200","msg":"success"}'));
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(res.success).toBe(false);
+    expect(res.executionState).toBe('UNKNOWN');
+    expect(res.needsReconciliation).toBe(true);
+  });
+
+  it('7. -1054 / FAILED_PRECONDITION does NOT cause a second createOrder', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    mockCloseClient.createOrder.mockRejectedValueOnce(new Error('weex -1054 FAILED_PRECONDITION order 998877'));
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(res.success).toBe(false);
+    expect(['NOT_EXECUTED', 'UNKNOWN']).toContain(res.executionState);
+  });
+
+  it('8. fetchPositions error (pre or post close) is NOT treated as position absence -> UNKNOWN', async () => {
+    mockCloseClient.fetchPositions.mockRejectedValue(new Error('ETIMEDOUT fetching positions'));
+
+    const preFailRes: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(preFailRes.success).toBe(false);
+    expect(preFailRes.executionState).toBe('UNKNOWN');
+    expect(preFailRes.needsReconciliation).toBe(true);
+
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+      .mockRejectedValue(new Error('503 Service Unavailable'));
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'close-post-pos-err',
+      status: 'closed',
+      average: 64100,
+      filled: 2
+    });
+
+    const postFailRes: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(postFailRes.success).toBe(false);
+    expect(postFailRes.executionState).toBe('UNKNOWN');
+    expect(postFailRes.needsReconciliation).toBe(true);
+    expect(postFailRes.orderId).toBe('close-post-pos-err');
+  });
+
+  it('9. Confirmed ALREADY_FLAT creates 0 orders, invents no closePrice, sets reason=EXCHANGE_POSITION_ALREADY_FLAT and needsReconciliation=true', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([]);
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(res.success).toBe(false);
+    expect(res.executionState).toBe('UNKNOWN');
+    expect(res.reason).toBe('EXCHANGE_POSITION_ALREADY_FLAT');
+    expect(res.needsReconciliation).toBe(true);
+    expect(res.closePrice).toBeUndefined();
+    expect(res.remainingContracts).toBe(0);
+  });
+
+  it('10. Full close with partial fill / non-zero remaining position does NOT become CONFIRMED_FULL_CLOSE', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 0.8 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'close-partial-rem',
+      status: 'closed',
+      average: 64150,
+      filled: 1.2
+    });
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(res.success).toBe(false);
+    expect(res.executionState).toBe('UNKNOWN');
+    expect(res.needsReconciliation).toBe(true);
+    expect(res.remainingContracts).toBeCloseTo(0.8, 6);
+    expect(res.filledContracts).toBeCloseTo(1.2, 6);
+  });
+
+  it('11. Partial close confirms actual filledContracts and consistent remainingContracts', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 4 }])
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 3 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'partial-ord-11',
+      status: 'closed',
+      average: 63500,
+      filled: 1
+    });
+
+    const res: any = await executeRealPartialCloseOnExchange('BTC/USDT', 'SHORT', 0.25, createCloseDeps());
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(mockCloseClient.createOrder).toHaveBeenCalledWith(
+      'BTC/USDT:USDT',
+      'market',
+      'buy',
+      1,
+      undefined,
+      expect.objectContaining({ reduceOnly: true })
+    );
+    expect(res.executionState).toBe('CONFIRMED_PARTIAL_CLOSE');
+    expect(res.success).toBe(true);
+    expect(res.orderId).toBe('partial-ord-11');
+    expect(res.closePrice).toBe(63500);
+    expect(res.filledContracts).toBe(1);
+    expect(res.remainingContracts).toBe(3);
+    expect(res.needsReconciliation).toBe(false);
+  });
+
+  it('12. Order cleanup errors are surfaced via orderCleanupPending/warning and never claimed as close proof', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValue([]);
+    mockCloseClient.cancelAllOrders.mockRejectedValue(new Error('Cleanup API failure'));
+    mockCloseClient.fetchOpenOrders.mockResolvedValue([{ id: 'trig-1', symbol: 'BTC/USDT:USDT' }]);
+    mockCloseClient.cancelOrder.mockRejectedValue(new Error('Cancel trigger failed'));
+
+    const flatRes: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+
+    expect(flatRes.success).toBe(false);
+    expect(flatRes.executionState).toBe('UNKNOWN');
+    expect(flatRes.needsReconciliation).toBe(true);
+    expect(flatRes.reason).toBe('EXCHANGE_POSITION_ALREADY_FLAT');
+    expect(flatRes.orderCleanupPending).toBe(true);
+    expect(flatRes.warning).toBeTruthy();
+  });
+
+  it('Multi-account full close fails closed when a secondary account cannot confirm full close', async () => {
+    globalSettingsRef = {
+      exchangeApiConfig: {
+        name: 'PrimaryCloseAcc',
+        exchange: 'weex',
+        apiKey: 'close_key_1',
+        apiSecret: 'close_sec_1',
+        isEnabled: true,
+        multiAccounts: [
+          {
+            id: 'copy_1',
+            name: 'CopyCloseAcc1',
+            exchange: 'weex',
+            apiKey: 'copy_key_1',
+            apiSecret: 'copy_sec_1',
+            isEnabled: true
+          }
+        ]
+      }
+    };
+
+    const primaryClient = {
+      ...mockCloseClient,
+      fetchPositions: vi.fn()
+        .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+        .mockResolvedValueOnce([]),
+      createOrder: vi.fn().mockResolvedValueOnce({
+        id: 'prim-close-1',
+        status: 'closed',
+        average: 64100,
+        filled: 2
+      })
+    };
+    const copyClient = {
+      ...mockCloseClient,
+      fetchPositions: vi.fn().mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 1 }]),
+      createOrder: vi.fn().mockRejectedValueOnce(new Error('ETIMEDOUT on copy account'))
+    };
+
+    let ctorCalls = 0;
+    (ccxt as any).weex = class {
+      constructor() {
+        ctorCalls++;
+        return ctorCalls === 1 ? primaryClient : copyClient;
+      }
+    };
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(res.success).toBe(false);
+    expect(res.executionState).toBe('UNKNOWN');
+    expect(res.needsReconciliation).toBe(true);
+    expect(Array.isArray(res.accountOutcomes)).toBe(true);
+    expect(res.accountOutcomes).toHaveLength(2);
+  });
+});
+
 
 

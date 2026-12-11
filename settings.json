@@ -1,5 +1,5 @@
 {
-  "virtualBalance": 56.26,
+  "virtualBalance": 46.41,
   "startOfDayBalance": 70.26,
   "telegramBots": [],
   "discordWebhooks": [],
@@ -93,14 +93,14 @@
   "realMaxDrawdownPct": 3,
   "realPerTradeRiskPct": 0.75,
   "evidenceRequiredExitLogicVersion": null,
-  "virtualEquity": 70.26,
+  "virtualEquity": 70.41,
   "uiStatsResetTimestamp": 1791122286530,
   "modelStatusMetadata": {
     "totalLearnedTrades": 0,
     "lastRetrained": 0
   },
-  "stateRevision": 43,
-  "updatedAt": 1797015162711,
+  "stateRevision": 46,
+  "updatedAt": 1797020658865,
   "regimeUsesRealBtcCandles": true,
   "blockEntriesOnEstimatedFeatures": true,
   "modelSideAwareFeatures": true,

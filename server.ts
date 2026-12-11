@@ -587,12 +587,12 @@ async function cancelAllOrdersAndTriggers(client: any, formattedSymbol: string, 
   return exchangeExecutionService.cancelAllOrdersAndTriggers(client, formattedSymbol, force);
 }
 
-async function executeRealPartialCloseOnExchange(symbol: string, side: string, ratio: number) {
-  return exchangeExecutionService.executeRealPartialCloseOnExchange(symbol, side, ratio);
+async function executeRealPartialCloseOnExchange(symbol: string, side: string, ratio: number, options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) {
+  return exchangeExecutionService.executeRealPartialCloseOnExchange(symbol, side, ratio, options);
 }
 
-async function executeRealCloseOnExchange(symbol: string, side: string) {
-  return exchangeExecutionService.executeRealCloseOnExchange(symbol, side);
+async function executeRealCloseOnExchange(symbol: string, side: string, options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) {
+  return exchangeExecutionService.executeRealCloseOnExchange(symbol, side, options);
 }
 
 interface VirtualTrade {
@@ -682,8 +682,8 @@ const tradeManagerService = new TradeManagerService({
   saveKnowledgeDB: (rule) => saveKnowledgeDB(rule),
   sendTelegramMessage: (text) => sendTelegramMessage(text),
   emitSignalsUpdated: () => streamEmitter.emit('signals_updated'),
-  executeRealCloseOnExchange: (sym, side) => executeRealCloseOnExchange(sym, side),
-  executeRealPartialCloseOnExchange: (sym, side, ratio) => executeRealPartialCloseOnExchange(sym, side, ratio),
+  executeRealCloseOnExchange: (sym, side, options) => executeRealCloseOnExchange(sym, side, options),
+  executeRealPartialCloseOnExchange: (sym, side, ratio, options) => executeRealPartialCloseOnExchange(sym, side, ratio, options),
   executeRealOpenOnExchange: (sym, side, amount, lev, stopLoss, takeProfit, options) => executeRealOpenOnExchange(sym, side, amount, lev, stopLoss, takeProfit, options),
   setRealTradeSlTpOnExchange: (sym, side, sl, tp) => setRealTradeSlTpOnExchange(sym, side, sl, tp),
   runAiGeneration: (params) => runAiGeneration(params),
@@ -1302,8 +1302,8 @@ const autopilotEngineService = new AutopilotEngineService({
   getCcxtClient: (config: any) => getCcxtClient(config),
   fetchCachedRealBalance: (client: any, type: string, force: boolean, context: string) => fetchCachedRealBalance(client, type, force, context),
   executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, oteOptions?: any, takeProfit?: number, options?: { maxNotionalUsd?: number }) => executeRealOpenOnExchange(symbol, side, amount, leverage, oteOptions, takeProfit, options),
-  executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => executeRealCloseOnExchange(symbol, side),
-  executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => executeRealPartialCloseOnExchange(symbol, side, ratio),
+  executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', options?: any) => executeRealCloseOnExchange(symbol, side, options),
+  executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number, options?: any) => executeRealPartialCloseOnExchange(symbol, side, ratio, options),
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => setRealTradeSlTpOnExchange(symbol, side, stopLoss, takeProfit),
   saveTradeDB: (trade: any, immediate?: boolean) => saveTradeDB(trade, immediate),
   saveBalanceDB: () => saveBalanceDB(),
@@ -1487,6 +1487,7 @@ const realTradeContext: RealTradeRouterContext = {
   setRealPositionsCache: (cache: { data: any[]; lastUpdated: number }) => { realPositionsCache = cache; },
   isRealTradingAllowed: () => isRealTradingAllowed(),
   executeRealOpenOnExchange: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => executeRealOpenOnExchange(symbol, side, amount, leverage, stopLoss, takeProfit, options),
+  executeRealCloseOnExchange: (symbol: string, side: string, options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) => executeRealCloseOnExchange(symbol, side, options),
   executeWithRetry: <T>(fn: () => Promise<T>, opName?: string, retries?: number, delay?: number) => executeWithRetry(fn, opName, retries, delay),
   formatFuturesSymbol: (symbol: string, exchange?: string) => formatFuturesSymbol(symbol, exchange),
   getGlobalTrueOhlcv: () => GLOBAL_TRUE_OHLCV,

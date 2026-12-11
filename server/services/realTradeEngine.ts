@@ -17,16 +17,36 @@ export interface ExchangeApiConfig {
 }
 
 export const ORDER_OUTCOME_UNKNOWN = 'ORDER_OUTCOME_UNKNOWN';
+export const EXCHANGE_POSITION_ALREADY_FLAT = 'EXCHANGE_POSITION_ALREADY_FLAT';
+
+export type RealCloseExecutionState =
+  | 'CONFIRMED_FULL_CLOSE'
+  | 'CONFIRMED_PARTIAL_CLOSE'
+  | 'NOT_EXECUTED'
+  | 'UNKNOWN';
+
+export interface RealCloseOptions {
+  closeAttemptId?: string;
+  correlationId?: string;
+  requestedContracts?: number;
+}
 
 export interface AccountOpenOutcome {
   accountName?: string;
   exchange?: string;
   success: boolean;
+  executionState?: RealCloseExecutionState;
   orderId?: string;
   entryPrice?: number;
+  closePrice?: number;
+  requestedContracts?: number;
+  filledContracts?: number;
+  remainingContracts?: number;
   needsReconciliation?: boolean;
   reason?: string;
   error?: string;
+  warning?: string;
+  orderCleanupPending?: boolean;
 }
 
 export interface ExecuteWithRetryOptions {
@@ -36,14 +56,22 @@ export interface ExecuteWithRetryOptions {
 
 export interface RealTradeExecutionResult {
   accountName?: string;
+  executionState?: RealCloseExecutionState;
   success: boolean;
   data?: any;
   orderId?: string;
   entryPrice?: number;
+  closePrice?: number;
+  requestedContracts?: number;
+  filledContracts?: number;
+  remainingContracts?: number;
   needsReconciliation?: boolean;
   error?: string;
   reason?: string;
   warning?: string;
+  orderCleanupPending?: boolean;
+  closeAttemptId?: string;
+  correlationId?: string;
   closedContracts?: number;
   multiAccountExecutedCount?: number;
   totalConfiguredAccounts?: number;
@@ -472,34 +500,51 @@ export function getAllConfiguredExchangeAccounts(globalSettings: any): Array<Exc
   return accounts;
 }
 
-export async function cancelAllOrdersAndTriggers(
+export interface CancelCleanupResult {
+  ok: boolean;
+  errors: string[];
+}
+
+export async function cancelAllOrdersAndTriggersDetailed(
   client: any,
   formattedSymbol: string,
   deps: RealTradeEngineDependencies,
   force = false
-): Promise<void> {
-  const isWeex = client.id === 'weex';
-  const cacheKey = `${client.id}:${formattedSymbol}`;
+): Promise<CancelCleanupResult> {
+  const isWeex = client?.id === 'weex';
+  const cacheKey = `${client?.id || 'unknown'}:${formattedSymbol}`;
   const now = Date.now();
   const lastTime = lastCancelAllOrdersAndTriggers.get(cacheKey) || 0;
 
   if (!force && now - lastTime < 10000) {
-    return;
+    return { ok: true, errors: [] };
   }
   lastCancelAllOrdersAndTriggers.set(cacheKey, now);
 
+  const errors: string[] = [];
   let cancelAllSucceeded = false;
   let cancelTriggerSucceeded = false;
 
+  const recordCleanupErr = (label: string, err: unknown) => {
+    const safe = sanitizeOutcomeErrorText(err) || 'unknown cleanup error';
+    errors.push(`${label}: ${safe}`);
+    logStructured('warn', 'CLEANUP', `Order cleanup failed (${label}) for ${formattedSymbol}: ${safe}`, formattedSymbol);
+  };
+
   try {
-    if (client.has['cancelAllOrders']) {
-      await executeWithRetry(
-        () => client.cancelAllOrders(formattedSymbol),
-        `cancelAllOrders for ${formattedSymbol}`,
-        deps
-      ).then(() => {
+    if (client?.has?.['cancelAllOrders'] && typeof client.cancelAllOrders === 'function') {
+      try {
+        await executeWithRetry(
+          () => client.cancelAllOrders(formattedSymbol),
+          `cancelAllOrders for ${formattedSymbol}`,
+          deps,
+          1,
+          0
+        );
         cancelAllSucceeded = true;
-      }).catch(() => {});
+      } catch (err) {
+        recordCleanupErr('cancelAllOrders', err);
+      }
 
       const triggerBulkParams = [
         { trigger: true },
@@ -513,32 +558,56 @@ export async function cancelAllOrdersAndTriggers(
           await executeWithRetry(
             () => client.cancelAllOrders(formattedSymbol, params),
             `cancelAllOrders with params ${JSON.stringify(params)} for ${formattedSymbol}`,
-            deps
+            deps,
+            1,
+            0
           );
           cancelTriggerSucceeded = true;
-        } catch (_) {}
+        } catch (err) {
+          if (!cancelAllSucceeded) {
+            recordCleanupErr(`cancelAllOrders(${JSON.stringify(params)})`, err);
+          }
+        }
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    recordCleanupErr('cancelAllOrdersOuter', err);
+  }
 
   if (!force && cancelAllSucceeded && cancelTriggerSucceeded) {
-    return;
+    return { ok: errors.length === 0, errors };
   }
 
   try {
-    if (client.has['fetchOpenOrders']) {
-      const openOrders = await executeWithRetry(
-        () => client.fetchOpenOrders(formattedSymbol),
-        `fetchOpenOrders for cleanup of ${formattedSymbol}`,
-        deps
-      ).catch(() => []);
+    if (client?.has?.['fetchOpenOrders'] && typeof client.fetchOpenOrders === 'function') {
+      let openOrders: any[] = [];
+      try {
+        const fetched = await executeWithRetry(
+          () => client.fetchOpenOrders(formattedSymbol),
+          `fetchOpenOrders for cleanup of ${formattedSymbol}`,
+          deps,
+          1,
+          0
+        );
+        if (Array.isArray(fetched)) {
+          openOrders = fetched;
+        }
+      } catch (err) {
+        recordCleanupErr('fetchOpenOrders', err);
+      }
 
       for (const ord of openOrders) {
-        await executeWithRetry(
-          () => client.cancelOrder(ord.id, formattedSymbol),
-          `cancelOrder ${ord.id} for cleanup of ${formattedSymbol}`,
-          deps
-        ).catch(() => {});
+        try {
+          await executeWithRetry(
+            () => client.cancelOrder(ord.id, formattedSymbol),
+            `cancelOrder ${ord.id} for cleanup of ${formattedSymbol}`,
+            deps,
+            1,
+            0
+          );
+        } catch (err) {
+          recordCleanupErr(`cancelOrder(${ord?.id ?? 'unknown'})`, err);
+        }
       }
 
       const needsTriggerCleanup = isWeex || force;
@@ -553,28 +622,56 @@ export async function cancelAllOrdersAndTriggers(
         const seenTriggerOrderIds = new Set<string>();
 
         for (const params of triggerParamsList) {
+          let openTriggers: any[] = [];
           try {
-            const openTriggers = await executeWithRetry(
+            const fetchedTrig = await executeWithRetry(
               () => client.fetchOpenOrders(formattedSymbol, undefined, undefined, params),
               `fetchOpenOrders with ${JSON.stringify(params)} for cleanup of ${formattedSymbol}`,
-              deps
-            ).catch(() => []);
+              deps,
+              1,
+              0
+            );
+            if (Array.isArray(fetchedTrig)) {
+              openTriggers = fetchedTrig;
+            }
+          } catch {
+            // Trigger-param variant may be unsupported on some clients when regular fetchOpenOrders already ran
+            continue;
+          }
 
-            for (const ord of openTriggers) {
-              if (seenTriggerOrderIds.has(ord.id)) continue;
-              seenTriggerOrderIds.add(ord.id);
+          for (const ord of openTriggers) {
+            if (!ord?.id || seenTriggerOrderIds.has(ord.id)) continue;
+            seenTriggerOrderIds.add(ord.id);
 
+            try {
               await executeWithRetry(
                 () => client.cancelOrder(ord.id, formattedSymbol, params),
                 `cancelOrder trigger ${ord.id} for cleanup of ${formattedSymbol}`,
-                deps
-              ).catch(() => {});
+                deps,
+                1,
+                0
+              );
+            } catch (err) {
+              recordCleanupErr(`cancelTriggerOrder(${ord.id})`, err);
             }
-          } catch (_) {}
+          }
         }
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    recordCleanupErr('cleanupOpenOrdersOuter', err);
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+export async function cancelAllOrdersAndTriggers(
+  client: any,
+  formattedSymbol: string,
+  deps: RealTradeEngineDependencies,
+  force = false
+): Promise<void> {
+  await cancelAllOrdersAndTriggersDetailed(client, formattedSymbol, deps, force);
 }
 
 type MarketOrderEvalResult =
@@ -1201,198 +1298,1079 @@ export async function setRealTradeSlTpOnExchange(
   }
 }
 
-export async function executeRealPartialCloseOnExchange(
+function normalizeClosePositionSymbol(sym: unknown): string {
+  return String(sym || '')
+    .toUpperCase()
+    .replace(/[:\/\-_]/g, '')
+    .replace(/USDTUSDT$/, 'USDT')
+    .trim();
+}
+
+function extractPositionContracts(pos: any): number {
+  if (!pos || typeof pos !== 'object') return 0;
+  const raw = pos.contracts ?? pos.amount ?? pos.info?.size ?? pos.info?.holdAmount;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function positionSideMatchesTradeSide(posSideRaw: unknown, tradeSide: string): boolean {
+  const ps = String(posSideRaw || '').toLowerCase().trim();
+  if (!ps) return true;
+  const ts = String(tradeSide || '').toUpperCase().trim();
+  if (ts === 'LONG' || ts === 'BUY') {
+    return ps === 'long' || ps === 'buy';
+  }
+  if (ts === 'SHORT' || ts === 'SELL') {
+    return ps === 'short' || ps === 'sell';
+  }
+  return true;
+}
+
+function findMatchingOpenPosition(positions: any[], rawSymbol: string, formattedSymbol: string, tradeSide: string): any | undefined {
+  const normFormatted = normalizeClosePositionSymbol(formattedSymbol);
+  const normRaw = normalizeClosePositionSymbol(rawSymbol);
+  const openOnes = positions.filter((p: any) => {
+    if (extractPositionContracts(p) <= 0) return false;
+    const pSym = String(p?.symbol || '');
+    const symMatch =
+      pSym === formattedSymbol ||
+      pSym === rawSymbol ||
+      normalizeClosePositionSymbol(pSym) === normFormatted ||
+      normalizeClosePositionSymbol(pSym) === normRaw;
+    return symMatch;
+  });
+  return openOnes.find((p: any) => positionSideMatchesTradeSide(p?.side, tradeSide)) || openOnes[0];
+}
+
+function getPrecisionStepSize(market: any): number {
+  const precAmount = Number(market?.precision?.amount);
+  if (Number.isFinite(precAmount) && precAmount > 0) {
+    return precAmount < 1 ? precAmount : Math.pow(10, -precAmount);
+  }
+  const minAmt = Number(market?.limits?.amount?.min);
+  if (Number.isFinite(minAmt) && minAmt > 0) {
+    return Math.min(minAmt, 0.01);
+  }
+  return 1e-4;
+}
+
+type CloseOrderEvalResult =
+  | { state: 'confirmed'; orderId: string; closePrice: number; filledContracts: number; order: any }
+  | { state: 'cancelled_zero'; orderId: string; reason: string; order: any }
+  | { state: 'pending_confirm'; orderId: string; order: any }
+  | { state: 'unknown'; orderId?: string; reason: string; order: any };
+
+function evaluateCloseOrderState(order: any): CloseOrderEvalResult {
+  const orderId = normalizeOrderId(order?.id);
+  if (!orderId) {
+    return { state: 'unknown', reason: ORDER_OUTCOME_UNKNOWN, order };
+  }
+
+  const status = String(order?.status || '').toLowerCase().trim();
+  const hasFilledField = order?.filled !== undefined && order?.filled !== null;
+  const filledNum = hasFilledField ? Number(order.filled) : NaN;
+  const isZeroFilled = hasFilledField && Number.isFinite(filledNum) && filledNum === 0;
+  const isPositiveFilled = hasFilledField && Number.isFinite(filledNum) && filledNum > 0;
+
+  if ((status === 'closed' || status === 'filled') && isPositiveFilled) {
+    const closePrice = extractActualFillPrice(order);
+    if (closePrice !== undefined) {
+      return {
+        state: 'confirmed',
+        orderId,
+        closePrice,
+        filledContracts: filledNum,
+        order
+      };
+    }
+    return { state: 'pending_confirm', orderId, order };
+  }
+
+  if (status === 'canceled' || status === 'cancelled' || status === 'rejected' || status === 'expired') {
+    if (isZeroFilled) {
+      return {
+        state: 'cancelled_zero',
+        orderId,
+        reason: `ORDER_${status.toUpperCase()}`,
+        order
+      };
+    }
+    return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order };
+  }
+
+  return { state: 'pending_confirm', orderId, order };
+}
+
+async function confirmCloseOrderViaFetchOrder(
+  client: any,
+  formattedSymbol: string,
+  orderId: string,
+  initialOrder: any
+): Promise<CloseOrderEvalResult> {
+  if (!client || typeof client.fetchOrder !== 'function') {
+    return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order: initialOrder };
+  }
+
+  const maxChecks = 2;
+  let lastOrder = initialOrder;
+  for (let check = 0; check < maxChecks; check++) {
+    if (check > 0) {
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    let fetched: any;
+    try {
+      fetched = await client.fetchOrder(orderId, formattedSymbol);
+    } catch {
+      return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order: lastOrder };
+    }
+    if (!fetched || typeof fetched !== 'object') {
+      continue;
+    }
+    const fetchedWithId = { ...fetched, id: normalizeOrderId(fetched.id) || orderId };
+    lastOrder = fetchedWithId;
+    const evaluated = evaluateCloseOrderState(fetchedWithId);
+    if (evaluated.state === 'confirmed' || evaluated.state === 'cancelled_zero' || evaluated.state === 'unknown') {
+      return evaluated;
+    }
+  }
+
+  return { state: 'unknown', orderId, reason: ORDER_OUTCOME_UNKNOWN, order: lastOrder };
+}
+
+type CloseOrderSubmissionResult =
+  | { status: 'submitted'; order: any }
+  | { status: 'not_executed'; orderId?: string; reason: string; error: string }
+  | { status: 'unknown'; orderId?: string; reason: string; error: string };
+
+async function submitCloseOrderSafely(
+  fn: () => Promise<any>,
+  desc: string,
+  deps: RealTradeEngineDependencies
+): Promise<CloseOrderSubmissionResult> {
+  try {
+    const order = await executeWithRetry(fn, desc, deps, 1, 0, {
+      mode: 'order_submission',
+      allowSynthetic200Success: false
+    });
+    return { status: 'submitted', order };
+  } catch (err: any) {
+    const errMsg = String(err?.message || err || '');
+    const enrichedMsg = sanitizeOutcomeErrorText(
+      deps.enrichExchangeError ? deps.enrichExchangeError(err) : errMsg
+    ) || ORDER_OUTCOME_UNKNOWN;
+    const maybeOrderId = normalizeOrderId(err?.orderId ?? err?.order?.id);
+
+    // FAILED_PRECONDITION can reflect conflicting/existing exchange state -> never assume NOT_EXECUTED without proof
+    if (errMsg.includes('FAILED_PRECONDITION')) {
+      return {
+        status: 'unknown',
+        orderId: maybeOrderId,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: ${enrichedMsg}`
+      };
+    }
+
+    const classification = classifyOrderSubmissionError(err);
+    if (classification.definitePreOrderReject) {
+      return {
+        status: 'not_executed',
+        orderId: maybeOrderId,
+        reason: classification.reason || 'EXCHANGE_ORDER_REJECTED',
+        error: enrichedMsg
+      };
+    }
+
+    return {
+      status: 'unknown',
+      orderId: maybeOrderId,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: `${ORDER_OUTCOME_UNKNOWN}: ${enrichedMsg}`
+    };
+  }
+}
+
+function buildCloseAccountOutcome(result: RealTradeExecutionResult, acc: ExchangeApiConfig): AccountOpenOutcome {
+  const state: RealCloseExecutionState =
+    result.executionState ||
+    (result.success ? 'CONFIRMED_FULL_CLOSE' : (result.needsReconciliation ? 'UNKNOWN' : 'NOT_EXECUTED'));
+  const safeErr = sanitizeOutcomeErrorText(result.error);
+  const safeWarn = sanitizeOutcomeErrorText(result.warning);
+  return {
+    accountName: result.accountName || acc.name,
+    exchange: acc.exchange,
+    success: Boolean(result.success),
+    executionState: state,
+    ...(result.orderId !== undefined ? { orderId: result.orderId } : {}),
+    ...(typeof result.closePrice === 'number' && Number.isFinite(result.closePrice) ? { closePrice: result.closePrice } : {}),
+    ...(typeof result.requestedContracts === 'number' ? { requestedContracts: result.requestedContracts } : {}),
+    ...(typeof result.filledContracts === 'number' ? { filledContracts: result.filledContracts } : {}),
+    ...(typeof result.remainingContracts === 'number' ? { remainingContracts: result.remainingContracts } : {}),
+    needsReconciliation: Boolean(result.needsReconciliation),
+    ...(result.reason ? { reason: result.reason } : {}),
+    ...(safeErr ? { error: safeErr } : {}),
+    ...(safeWarn ? { warning: safeWarn } : {}),
+    ...(result.orderCleanupPending ? { orderCleanupPending: true } : {})
+  };
+}
+
+async function fetchPositionsStrict(
+  client: any,
+  formattedSymbol: string,
+  desc: string,
+  deps: RealTradeEngineDependencies
+): Promise<{ ok: true; positions: any[] } | { ok: false; error: string }> {
+  try {
+    const raw = await executeWithRetry(
+      () => client.fetchPositions([formattedSymbol]),
+      desc,
+      deps,
+      2,
+      25
+    );
+    if (!Array.isArray(raw)) {
+      return { ok: false, error: 'Invalid non-array response from fetchPositions' };
+    }
+    return { ok: true, positions: raw };
+  } catch (err: any) {
+    const msg = sanitizeOutcomeErrorText(
+      deps.enrichExchangeError ? deps.enrichExchangeError(err) : (err?.message || String(err))
+    ) || 'FETCH_POSITIONS_FAILED';
+    return { ok: false, error: msg };
+  }
+}
+
+async function executeSingleAccountPartialClose(
+  config: ExchangeApiConfig,
   symbol: string,
   side: string,
   ratio: number,
-  deps: RealTradeEngineDependencies
+  deps: RealTradeEngineDependencies,
+  options?: RealCloseOptions
 ): Promise<RealTradeExecutionResult> {
+  const closeAttemptId = options?.closeAttemptId;
+  const correlationId = options?.correlationId;
+  const attachIds = (res: RealTradeExecutionResult): RealTradeExecutionResult => ({
+    accountName: config.name,
+    ...res,
+    ...(closeAttemptId ? { closeAttemptId } : {}),
+    ...(correlationId ? { correlationId } : {})
+  });
+
   try {
-    const config = deps.getGlobalSettings()?.exchangeApiConfig;
-    if (!config || !config.isEnabled) {
-      return { success: false, error: 'API биржи не активировано' };
+    if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 1) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'INVALID_PARTIAL_CLOSE_RATIO',
+        error: `Некорректный ratio для частичного закрытия: ${ratio}`
+      });
     }
 
     const upperSym = symbol.toUpperCase().trim();
     const base = upperSym.split(/[\/:-]/)[0];
     if (config.exchange === 'weex' && ((deps.isWeexApiSupported && !deps.isWeexApiSupported(symbol)) || deps.autopilotFailedSymbols?.has(base))) {
-      return { success: false, error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.` };
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'UNSUPPORTED_WEEX_SYMBOL',
+        error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.`
+      });
     }
 
     const client = getCcxtClient(config, deps.isRealTradingAllowed());
     if (!client) {
-      return { success: false, error: 'Не удалось инициализировать CCXT клиент' };
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'CCXT_CLIENT_UNAVAILABLE',
+        error: 'Не удалось инициализировать CCXT клиент'
+      });
     }
 
     const formattedSymbol = deps.formatFuturesSymbol(symbol, config.exchange);
-    const market = await executeWithRetry(
-      async () => {
-        if (!client.markets || Object.keys(client.markets).length === 0) {
-          await client.loadMarkets();
-        }
-        return client.market(formattedSymbol);
-      },
-      `loadMarkets for partial close ${formattedSymbol}`,
-      deps
-    );
-    const closeSide = side === 'buy' || side === 'long' || side === 'LONG' ? 'sell' : 'buy';
+    let market: any;
+    try {
+      market = await executeWithRetry(
+        async () => {
+          if (!client.markets || Object.keys(client.markets).length === 0) {
+            await client.loadMarkets();
+          }
+          return client.market(formattedSymbol);
+        },
+        `loadMarkets for partial close ${formattedSymbol}`,
+        deps,
+        2,
+        25
+      );
+    } catch (mktErr: any) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'PRE_ORDER_LOAD_MARKETS_FAILED',
+        error: sanitizeOutcomeErrorText(deps.enrichExchangeError(mktErr)) || 'Failed to load markets before partial close'
+      });
+    }
 
-    const positions = await executeWithRetry(
-      () => client.fetchPositions([formattedSymbol]),
+    const prePosRes = await fetchPositionsStrict(
+      client,
+      formattedSymbol,
       `fetchPositions for partial close ${formattedSymbol}`,
       deps
     );
-    const pos = positions.find((p: any) => p.contracts > 0 && p.symbol === formattedSymbol);
-    if (!pos) {
-      return { success: false, error: 'Позиция не найдена на бирже' };
+    if (prePosRes.ok === false) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        needsReconciliation: true,
+        reason: 'PRE_CLOSE_FETCH_POSITIONS_FAILED',
+        error: `${ORDER_OUTCOME_UNKNOWN}: ${prePosRes.error}`
+      });
     }
 
-    let contractsToClose = pos.contracts * ratio;
-    if (market.limits?.amount?.min !== undefined) {
-      if (contractsToClose < market.limits.amount.min) {
-        contractsToClose = market.limits.amount.min;
-      }
+    const pos = findMatchingOpenPosition(prePosRes.positions, symbol, formattedSymbol, side);
+    if (!pos) {
+      const preFlatCleanup = await cancelAllOrdersAndTriggersDetailed(client, formattedSymbol, deps, true);
+      const cleanupWarning = preFlatCleanup.ok ? undefined : `Order cleanup incomplete: ${preFlatCleanup.errors.join('; ')}`;
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        remainingContracts: 0,
+        needsReconciliation: true,
+        reason: EXCHANGE_POSITION_ALREADY_FLAT,
+        error: `${EXCHANGE_POSITION_ALREADY_FLAT}: Позиция уже отсутствует на бирже; требуется сверка истории исполнений`,
+        ...(preFlatCleanup.ok ? {} : { orderCleanupPending: true, warning: cleanupWarning })
+      });
     }
-    if (contractsToClose > pos.contracts) {
-      contractsToClose = pos.contracts;
+
+    const prePositionContracts = extractPositionContracts(pos);
+    let contractsToClose = prePositionContracts * ratio;
+    if (market?.limits?.amount?.min !== undefined && contractsToClose < market.limits.amount.min) {
+      contractsToClose = market.limits.amount.min;
+    }
+    if (contractsToClose > prePositionContracts) {
+      contractsToClose = prePositionContracts;
     }
 
     try {
       const precisionStr = client.amountToPrecision(formattedSymbol, contractsToClose);
       contractsToClose = parseFloat(precisionStr);
-    } catch (_) {
+    } catch {
       contractsToClose = Number(contractsToClose.toFixed(4));
     }
 
-    if (contractsToClose <= 0) {
-      return { success: false, error: 'Слишком мелкий контракт для закрытия' };
+    if (!Number.isFinite(contractsToClose) || contractsToClose <= 0) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'INVALID_CLOSE_AMOUNT',
+        error: 'Слишком мелкий контракт для частичного закрытия'
+      });
     }
 
-    try {
-      await cancelAllOrdersAndTriggers(client, formattedSymbol, deps, true);
-    } catch (_) {}
+    const closeSide = side === 'buy' || side === 'long' || side === 'LONG' || side === 'BUY' ? 'sell' : 'buy';
+    const preCleanup = await cancelAllOrdersAndTriggersDetailed(client, formattedSymbol, deps, true);
+    const cleanupErrors = [...preCleanup.errors];
 
-    const params: any = { reduceOnly: true };
-    let order: any = null;
-    try {
-      order = await executeWithRetry(
-        () => client.createOrder(formattedSymbol, 'market', closeSide, contractsToClose, undefined, params),
-        `partial close order (${closeSide}) for ${formattedSymbol}`,
-        deps
-      );
-    } catch (orderErr: any) {
-      const errMsg = orderErr.message || String(orderErr);
-      if (errMsg.includes('-1054') || errMsg.includes('FAILED_PRECONDITION')) {
-        const match = errMsg.match(/(?:order|id)\s+(\d+)/i);
-        if (match && match[1]) {
-          const suspectOrderId = match[1];
-          await client.cancelOrder(suspectOrderId, formattedSymbol).catch(() => {});
-        }
-        await cancelAllOrdersAndTriggers(client, formattedSymbol, deps, true).catch(() => {});
-        order = await executeWithRetry(
-          () => client.createOrder(formattedSymbol, 'market', closeSide, contractsToClose, undefined, params),
-          `partial close order retry (${closeSide}) for ${formattedSymbol}`,
-          deps
-        );
-      } else {
-        throw orderErr;
-      }
+    // Strict single non-idempotent createOrder submission (reduceOnly: true, no retry on timeout/network/-1054/FAILED_PRECONDITION)
+    const submission = await submitCloseOrderSafely(
+      () => client.createOrder(formattedSymbol, 'market', closeSide, contractsToClose, undefined, { reduceOnly: true }),
+      `partial close order (${closeSide}) for ${formattedSymbol}`,
+      deps
+    );
+
+    if (submission.status === 'not_executed') {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        orderId: submission.orderId,
+        requestedContracts: contractsToClose,
+        needsReconciliation: false,
+        reason: submission.reason,
+        error: submission.error,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
     }
-    return { success: true, data: order, closedContracts: contractsToClose };
+
+    if (submission.status === 'unknown') {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: submission.orderId,
+        requestedContracts: contractsToClose,
+        needsReconciliation: true,
+        reason: submission.reason,
+        error: submission.error,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    const order = submission.order;
+    const rawOrderId = normalizeOrderId(order?.id);
+    if (!rawOrderId) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        data: order,
+        requestedContracts: contractsToClose,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: Exchange response missing valid order.id`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    let evaluated = evaluateCloseOrderState(order);
+    if (evaluated.state === 'pending_confirm') {
+      evaluated = await confirmCloseOrderViaFetchOrder(client, formattedSymbol, rawOrderId, order);
+    }
+
+    if (evaluated.state === 'cancelled_zero') {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        requestedContracts: contractsToClose,
+        filledContracts: 0,
+        needsReconciliation: false,
+        reason: evaluated.reason,
+        error: `Partial close order ${evaluated.orderId} not filled (${evaluated.reason})`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    if (evaluated.state !== 'confirmed') {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: evaluated.orderId || rawOrderId,
+        data: evaluated.order || order,
+        requestedContracts: contractsToClose,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: Unable to confirm partial close fill price/contracts for order ${rawOrderId}`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    const postPosRes = await fetchPositionsStrict(
+      client,
+      formattedSymbol,
+      `post partial close fetchPositions for ${formattedSymbol}`,
+      deps
+    );
+    if (postPosRes.ok === false) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        closePrice: evaluated.closePrice,
+        requestedContracts: contractsToClose,
+        filledContracts: evaluated.filledContracts,
+        needsReconciliation: true,
+        reason: 'POST_CLOSE_FETCH_POSITIONS_FAILED',
+        error: `${ORDER_OUTCOME_UNKNOWN}: ${postPosRes.error}`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    const postPos = findMatchingOpenPosition(postPosRes.positions, symbol, formattedSymbol, side);
+    const remainingContracts = postPos ? extractPositionContracts(postPos) : 0;
+    const expectedRemaining = Math.max(0, prePositionContracts - evaluated.filledContracts);
+    const stepSize = getPrecisionStepSize(market);
+    const deltaTolerance = Math.max(1e-6, stepSize * 1.5, prePositionContracts * 1e-6);
+
+    if (
+      remainingContracts <= 0 ||
+      remainingContracts >= prePositionContracts ||
+      Math.abs(expectedRemaining - remainingContracts) > deltaTolerance
+    ) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        closePrice: evaluated.closePrice,
+        requestedContracts: contractsToClose,
+        filledContracts: evaluated.filledContracts,
+        remainingContracts,
+        needsReconciliation: true,
+        reason: remainingContracts <= 0 ? 'PARTIAL_CLOSE_LEFT_ZERO_POSITION' : 'POSITION_DELTA_MISMATCH',
+        error: `${ORDER_OUTCOME_UNKNOWN}: Post-partial-close remaining (${remainingContracts}) inconsistent with pre (${prePositionContracts}) - filled (${evaluated.filledContracts})`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    return attachIds({
+      executionState: 'CONFIRMED_PARTIAL_CLOSE',
+      success: true,
+      orderId: evaluated.orderId,
+      data: evaluated.order,
+      closePrice: evaluated.closePrice,
+      requestedContracts: contractsToClose,
+      filledContracts: evaluated.filledContracts,
+      remainingContracts,
+      closedContracts: evaluated.filledContracts,
+      needsReconciliation: false,
+      ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+    });
   } catch (err: any) {
-    return { success: false, error: deps.enrichExchangeError(err) };
+    return attachIds({
+      executionState: 'UNKNOWN',
+      success: false,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: sanitizeOutcomeErrorText(deps.enrichExchangeError(err)) || ORDER_OUTCOME_UNKNOWN
+    });
+  }
+}
+
+async function executeSingleAccountClose(
+  config: ExchangeApiConfig,
+  symbol: string,
+  side: string,
+  deps: RealTradeEngineDependencies,
+  options?: RealCloseOptions
+): Promise<RealTradeExecutionResult> {
+  const closeAttemptId = options?.closeAttemptId;
+  const correlationId = options?.correlationId;
+  const attachIds = (res: RealTradeExecutionResult): RealTradeExecutionResult => ({
+    accountName: config.name,
+    ...res,
+    ...(closeAttemptId ? { closeAttemptId } : {}),
+    ...(correlationId ? { correlationId } : {})
+  });
+
+  try {
+    const upperSym = symbol.toUpperCase().trim();
+    const base = upperSym.split(/[\/:-]/)[0];
+    if (config.exchange === 'weex' && ((deps.isWeexApiSupported && !deps.isWeexApiSupported(symbol)) || deps.autopilotFailedSymbols?.has(base))) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'UNSUPPORTED_WEEX_SYMBOL',
+        error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.`
+      });
+    }
+
+    const client = getCcxtClient(config, deps.isRealTradingAllowed());
+    if (!client) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'CCXT_CLIENT_UNAVAILABLE',
+        error: 'Не удалось инициализировать CCXT клиент'
+      });
+    }
+
+    const formattedSymbol = deps.formatFuturesSymbol(symbol, config.exchange);
+    try {
+      if (!client.markets || Object.keys(client.markets).length === 0) {
+        await executeWithRetry(
+          () => client.loadMarkets(),
+          `loadMarkets for close ${formattedSymbol}`,
+          deps,
+          2,
+          25
+        );
+      }
+    } catch (mktErr: any) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'PRE_ORDER_LOAD_MARKETS_FAILED',
+        error: sanitizeOutcomeErrorText(deps.enrichExchangeError(mktErr)) || 'Failed to load markets before close'
+      });
+    }
+
+    const closeSide = side === 'buy' || side === 'long' || side === 'LONG' || side === 'BUY' ? 'sell' : 'buy';
+
+    // Strict pre-close fetchPositions (never swallow error as empty position!)
+    const prePosRes = await fetchPositionsStrict(
+      client,
+      formattedSymbol,
+      `fetchPositions for close ${formattedSymbol}`,
+      deps
+    );
+    if (prePosRes.ok === false) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        needsReconciliation: true,
+        reason: 'PRE_CLOSE_FETCH_POSITIONS_FAILED',
+        error: `${ORDER_OUTCOME_UNKNOWN}: ${prePosRes.error}`
+      });
+    }
+
+    const pos = findMatchingOpenPosition(prePosRes.positions, symbol, formattedSymbol, side);
+    if (!pos) {
+      const cleanup = await cancelAllOrdersAndTriggersDetailed(client, formattedSymbol, deps, true);
+      const cleanupWarning = cleanup.ok ? undefined : `Order cleanup incomplete: ${cleanup.errors.join('; ')}`;
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        remainingContracts: 0,
+        needsReconciliation: true,
+        reason: EXCHANGE_POSITION_ALREADY_FLAT,
+        error: `${EXCHANGE_POSITION_ALREADY_FLAT}: Позиция уже отсутствует на бирже; требуется сверка истории исполнений без вымышленного closePrice/PnL`,
+        ...(cleanup.ok ? {} : { orderCleanupPending: true, warning: cleanupWarning })
+      });
+    }
+
+    const prePositionContracts = extractPositionContracts(pos);
+    let contractsToClose = options?.requestedContracts && options.requestedContracts > 0
+      ? Math.min(options.requestedContracts, prePositionContracts)
+      : prePositionContracts;
+
+    try {
+      const precisionStr = client.amountToPrecision(formattedSymbol, contractsToClose);
+      const parsed = parseFloat(precisionStr);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        contractsToClose = parsed;
+      }
+    } catch {
+      contractsToClose = Number(contractsToClose.toFixed(4));
+    }
+
+    if (!Number.isFinite(contractsToClose) || contractsToClose <= 0) {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'INVALID_CLOSE_AMOUNT',
+        error: 'Некорректное количество контрактов для закрытия'
+      });
+    }
+
+    const preCleanup = await cancelAllOrdersAndTriggersDetailed(client, formattedSymbol, deps, true);
+    const cleanupErrors = [...preCleanup.errors];
+
+    // Strict single non-idempotent createOrder submission (reduceOnly: true, zero blind retries)
+    const submission = await submitCloseOrderSafely(
+      () => client.createOrder(formattedSymbol, 'market', closeSide, contractsToClose, undefined, { reduceOnly: true }),
+      `close position order (${closeSide}) for ${formattedSymbol}`,
+      deps
+    );
+
+    if (submission.status === 'not_executed') {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        orderId: submission.orderId,
+        requestedContracts: contractsToClose,
+        needsReconciliation: false,
+        reason: submission.reason,
+        error: submission.error,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    if (submission.status === 'unknown') {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: submission.orderId,
+        requestedContracts: contractsToClose,
+        needsReconciliation: true,
+        reason: submission.reason,
+        error: submission.error,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    const order = submission.order;
+    const rawOrderId = normalizeOrderId(order?.id);
+    if (!rawOrderId) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        data: order,
+        requestedContracts: contractsToClose,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: Exchange response missing valid order.id`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    let evaluated = evaluateCloseOrderState(order);
+    if (evaluated.state === 'pending_confirm') {
+      evaluated = await confirmCloseOrderViaFetchOrder(client, formattedSymbol, rawOrderId, order);
+    }
+
+    if (evaluated.state === 'cancelled_zero') {
+      return attachIds({
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        requestedContracts: contractsToClose,
+        filledContracts: 0,
+        needsReconciliation: false,
+        reason: evaluated.reason,
+        error: `Close order ${evaluated.orderId} not filled (${evaluated.reason})`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    if (evaluated.state !== 'confirmed') {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: evaluated.orderId || rawOrderId,
+        data: evaluated.order || order,
+        requestedContracts: contractsToClose,
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: `${ORDER_OUTCOME_UNKNOWN}: Unable to confirm fill price and contracts for close order ${rawOrderId}`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    // Mandatory post-close fetchPositions verifying ZERO remaining exposure
+    const postPosRes = await fetchPositionsStrict(
+      client,
+      formattedSymbol,
+      `post close fetchPositions for ${formattedSymbol}`,
+      deps
+    );
+    if (postPosRes.ok === false) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        closePrice: evaluated.closePrice,
+        requestedContracts: contractsToClose,
+        filledContracts: evaluated.filledContracts,
+        needsReconciliation: true,
+        reason: 'POST_CLOSE_FETCH_POSITIONS_FAILED',
+        error: `${ORDER_OUTCOME_UNKNOWN}: ${postPosRes.error}`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    const postPos = findMatchingOpenPosition(postPosRes.positions, symbol, formattedSymbol, side);
+    const remainingContracts = postPos ? extractPositionContracts(postPos) : 0;
+    if (remainingContracts > 0) {
+      return attachIds({
+        executionState: 'UNKNOWN',
+        success: false,
+        orderId: evaluated.orderId,
+        data: evaluated.order,
+        closePrice: evaluated.closePrice,
+        requestedContracts: contractsToClose,
+        filledContracts: evaluated.filledContracts,
+        remainingContracts,
+        needsReconciliation: true,
+        reason: 'PARTIAL_OR_REMAINING_EXPOSURE',
+        error: `${ORDER_OUTCOME_UNKNOWN}: Full close left remaining position contracts (${remainingContracts}) on exchange`,
+        ...(cleanupErrors.length > 0 ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${cleanupErrors.join('; ')}` } : {})
+      });
+    }
+
+    const postCleanup = await cancelAllOrdersAndTriggersDetailed(client, formattedSymbol, deps, true);
+    const allCleanupErrors = [...cleanupErrors, ...postCleanup.errors];
+
+    return attachIds({
+      executionState: 'CONFIRMED_FULL_CLOSE',
+      success: true,
+      orderId: evaluated.orderId,
+      data: evaluated.order,
+      closePrice: evaluated.closePrice,
+      requestedContracts: contractsToClose,
+      filledContracts: evaluated.filledContracts,
+      remainingContracts: 0,
+      closedContracts: evaluated.filledContracts,
+      needsReconciliation: false,
+      ...(allCleanupErrors.length > 0
+        ? { orderCleanupPending: true, warning: `Order cleanup incomplete: ${allCleanupErrors.join('; ')}` }
+        : {})
+    });
+  } catch (err: any) {
+    return attachIds({
+      executionState: 'UNKNOWN',
+      success: false,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: sanitizeOutcomeErrorText(deps.enrichExchangeError(err)) || ORDER_OUTCOME_UNKNOWN
+    });
+  }
+}
+
+export async function executeRealPartialCloseOnExchange(
+  symbol: string,
+  side: string,
+  ratio: number,
+  deps: RealTradeEngineDependencies,
+  options?: RealCloseOptions
+): Promise<RealTradeExecutionResult> {
+  const closeAttemptId = options?.closeAttemptId;
+  const correlationId = options?.correlationId;
+  try {
+    if (deps && !deps.isRealTradingAllowed()) {
+      return {
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'REAL_TRADING_DISABLED',
+        error: 'Реальная торговля заблокирована системным флагом ENABLE_REAL_TRADING=false',
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {})
+      };
+    }
+
+    const settings = deps ? deps.getGlobalSettings() : {};
+    const activeAccounts = getAllConfiguredExchangeAccounts(settings);
+    if (activeAccounts.length === 0) {
+      return {
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'EXCHANGE_API_NOT_CONFIGURED',
+        error: 'API биржи не активировано',
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {})
+      };
+    }
+
+    if (activeAccounts.length === 1) {
+      const single = await executeSingleAccountPartialClose(activeAccounts[0], symbol, side, ratio, deps, options);
+      return {
+        ...single,
+        multiAccountExecutedCount: single.success ? 1 : 0,
+        totalConfiguredAccounts: 1,
+        accountOutcomes: [buildCloseAccountOutcome(single, activeAccounts[0])]
+      };
+    }
+
+    const settled = await Promise.allSettled(
+      activeAccounts.map(acc => executeSingleAccountPartialClose(acc, symbol, side, ratio, deps, options))
+    );
+    const results: RealTradeExecutionResult[] = settled.map((r, idx) =>
+      r.status === 'fulfilled'
+        ? r.value
+        : {
+            accountName: activeAccounts[idx].name,
+            executionState: 'UNKNOWN',
+            success: false,
+            needsReconciliation: true,
+            reason: ORDER_OUTCOME_UNKNOWN,
+            error: sanitizeOutcomeErrorText(r.reason) || ORDER_OUTCOME_UNKNOWN
+          }
+    );
+    const accountOutcomes = results.map((res, idx) => buildCloseAccountOutcome(res, activeAccounts[idx]));
+    const allConfirmed = results.every(r => r.success && r.executionState === 'CONFIRMED_PARTIAL_CLOSE' && !r.needsReconciliation);
+    const allProvenNotExecuted = results.every(r => r.executionState === 'NOT_EXECUTED' && r.needsReconciliation === false);
+    const confirmedCount = results.filter(r => r.success && r.executionState === 'CONFIRMED_PARTIAL_CLOSE').length;
+
+    if (allConfirmed) {
+      const primary = results[0];
+      const anyCleanupPending = results.some(r => r.orderCleanupPending);
+      const combinedWarn = results.map(r => r.warning).filter(Boolean).join(' | ');
+      return {
+        executionState: 'CONFIRMED_PARTIAL_CLOSE',
+        success: true,
+        orderId: primary.orderId,
+        data: primary.data,
+        closePrice: primary.closePrice,
+        requestedContracts: primary.requestedContracts,
+        filledContracts: primary.filledContracts,
+        remainingContracts: primary.remainingContracts,
+        closedContracts: primary.filledContracts,
+        needsReconciliation: false,
+        multiAccountExecutedCount: confirmedCount,
+        totalConfiguredAccounts: activeAccounts.length,
+        accountOutcomes,
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {}),
+        ...(anyCleanupPending ? { orderCleanupPending: true } : {}),
+        ...(combinedWarn ? { warning: combinedWarn } : {})
+      };
+    }
+
+    if (allProvenNotExecuted) {
+      const first = results[0];
+      return {
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: first?.reason || 'PRE_ORDER_REJECTED',
+        error: first?.error || 'Partial close not executed on any configured account',
+        multiAccountExecutedCount: 0,
+        totalConfiguredAccounts: activeAccounts.length,
+        accountOutcomes,
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {})
+      };
+    }
+
+    const unknownOrMixed = results.find(r => r.needsReconciliation || r.executionState === 'UNKNOWN') || results[0];
+    return {
+      executionState: 'UNKNOWN',
+      success: false,
+      orderId: results[0]?.orderId || results.find(r => r.orderId)?.orderId,
+      needsReconciliation: true,
+      reason: results.length > 1 ? 'MULTI_ACCOUNT_CLOSE_UNCONFIRMED' : (unknownOrMixed?.reason || ORDER_OUTCOME_UNKNOWN),
+      error: unknownOrMixed?.error || 'Неподтверждённое или частичное мультикакаунтовое закрытие позиции',
+      multiAccountExecutedCount: confirmedCount,
+      totalConfiguredAccounts: activeAccounts.length,
+      accountOutcomes,
+      ...(closeAttemptId ? { closeAttemptId } : {}),
+      ...(correlationId ? { correlationId } : {})
+    };
+  } catch (err: any) {
+    return {
+      executionState: 'UNKNOWN',
+      success: false,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: sanitizeOutcomeErrorText(deps.enrichExchangeError(err)) || ORDER_OUTCOME_UNKNOWN,
+      ...(closeAttemptId ? { closeAttemptId } : {}),
+      ...(correlationId ? { correlationId } : {})
+    };
   }
 }
 
 export async function executeRealCloseOnExchange(
   symbol: string,
   side: string,
-  deps: RealTradeEngineDependencies
+  deps: RealTradeEngineDependencies,
+  options?: RealCloseOptions
 ): Promise<RealTradeExecutionResult> {
+  const closeAttemptId = options?.closeAttemptId;
+  const correlationId = options?.correlationId;
   try {
-    const config = deps.getGlobalSettings()?.exchangeApiConfig;
-    if (!config || !config.isEnabled) {
-      return { success: false, error: 'API биржи не активировано' };
+    if (deps && !deps.isRealTradingAllowed()) {
+      return {
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'REAL_TRADING_DISABLED',
+        error: 'Реальная торговля заблокирована системным флагом ENABLE_REAL_TRADING=false',
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {})
+      };
     }
 
-    const upperSym = symbol.toUpperCase().trim();
-    const base = upperSym.split(/[\/:-]/)[0];
-    if (config.exchange === 'weex' && ((deps.isWeexApiSupported && !deps.isWeexApiSupported(symbol)) || deps.autopilotFailedSymbols?.has(base))) {
-      return { success: false, error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.` };
+    const settings = deps ? deps.getGlobalSettings() : {};
+    const activeAccounts = getAllConfiguredExchangeAccounts(settings);
+    if (activeAccounts.length === 0) {
+      return {
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: 'EXCHANGE_API_NOT_CONFIGURED',
+        error: 'API биржи не активировано',
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {})
+      };
     }
 
-    const client = getCcxtClient(config, deps.isRealTradingAllowed());
-    if (!client) {
-      return { success: false, error: 'Не удалось инициализировать CCXT клиент' };
+    if (activeAccounts.length === 1) {
+      const single = await executeSingleAccountClose(activeAccounts[0], symbol, side, deps, options);
+      return {
+        ...single,
+        multiAccountExecutedCount: single.success ? 1 : 0,
+        totalConfiguredAccounts: 1,
+        accountOutcomes: [buildCloseAccountOutcome(single, activeAccounts[0])]
+      };
     }
 
-    const formattedSymbol = deps.formatFuturesSymbol(symbol, config.exchange);
-    if (!client.markets || Object.keys(client.markets).length === 0) {
-      await executeWithRetry(
-        () => client.loadMarkets(),
-        `loadMarkets for close ${formattedSymbol}`,
-        deps
-      );
-    }
-    const closeSide = side === 'buy' || side === 'long' || side === 'LONG' ? 'sell' : 'buy';
-
-    const positions = await executeWithRetry(
-      () => client.fetchPositions([formattedSymbol]),
-      `fetchPositions for close ${formattedSymbol}`,
-      deps
-    ).catch(() => []);
-    const pos = positions.find((p: any) => p.contracts > 0 && p.symbol === formattedSymbol);
-
-    let order: any = null;
-    if (pos) {
-      let contractsToClose = pos.contracts;
-      try {
-        const precisionStr = client.amountToPrecision(formattedSymbol, contractsToClose);
-        contractsToClose = parseFloat(precisionStr);
-      } catch (_) {}
-
-      try {
-        await cancelAllOrdersAndTriggers(client, formattedSymbol, deps, true);
-      } catch (_) {}
-
-      const params: any = { reduceOnly: true };
-      try {
-        order = await executeWithRetry(
-          () => client.createOrder(formattedSymbol, 'market', closeSide, contractsToClose, undefined, params),
-          `close position order (${closeSide}) for ${formattedSymbol}`,
-          deps
-        );
-      } catch (orderErr: any) {
-        const errMsg = orderErr.message || String(orderErr);
-        if (errMsg.includes('-1054') || errMsg.includes('FAILED_PRECONDITION')) {
-          const match = errMsg.match(/(?:order|id)\s+(\d+)/i);
-          if (match && match[1]) {
-            const suspectOrderId = match[1];
-            await client.cancelOrder(suspectOrderId, formattedSymbol).catch(() => {});
+    const settled = await Promise.allSettled(
+      activeAccounts.map(acc => executeSingleAccountClose(acc, symbol, side, deps, options))
+    );
+    const results: RealTradeExecutionResult[] = settled.map((r, idx) =>
+      r.status === 'fulfilled'
+        ? r.value
+        : {
+            accountName: activeAccounts[idx].name,
+            executionState: 'UNKNOWN',
+            success: false,
+            needsReconciliation: true,
+            reason: ORDER_OUTCOME_UNKNOWN,
+            error: sanitizeOutcomeErrorText(r.reason) || ORDER_OUTCOME_UNKNOWN
           }
-          await cancelAllOrdersAndTriggers(client, formattedSymbol, deps, true).catch(() => {});
-          order = await executeWithRetry(
-            () => client.createOrder(formattedSymbol, 'market', closeSide, contractsToClose, undefined, params),
-            `close position order retry (${closeSide}) for ${formattedSymbol}`,
-            deps
-          );
-        } else {
-          throw orderErr;
-        }
-      }
+    );
+    const accountOutcomes = results.map((res, idx) => buildCloseAccountOutcome(res, activeAccounts[idx]));
+    const allConfirmed = results.every(r => r.success && r.executionState === 'CONFIRMED_FULL_CLOSE' && !r.needsReconciliation);
+    const allProvenNotExecuted = results.every(r => r.executionState === 'NOT_EXECUTED' && r.needsReconciliation === false);
+    const confirmedCount = results.filter(r => r.success && r.executionState === 'CONFIRMED_FULL_CLOSE').length;
+
+    if (allConfirmed) {
+      const primary = results[0];
+      const anyCleanupPending = results.some(r => r.orderCleanupPending);
+      const combinedWarn = results.map(r => r.warning).filter(Boolean).join(' | ');
+      return {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: primary.orderId,
+        data: primary.data,
+        closePrice: primary.closePrice,
+        requestedContracts: primary.requestedContracts,
+        filledContracts: primary.filledContracts,
+        remainingContracts: 0,
+        closedContracts: primary.filledContracts,
+        needsReconciliation: false,
+        multiAccountExecutedCount: confirmedCount,
+        totalConfiguredAccounts: activeAccounts.length,
+        accountOutcomes,
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {}),
+        ...(anyCleanupPending ? { orderCleanupPending: true } : {}),
+        ...(combinedWarn ? { warning: combinedWarn } : {})
+      };
     }
 
-    try {
-      await cancelAllOrdersAndTriggers(client, formattedSymbol, deps, true);
-    } catch (_) {}
-
-    if (!pos && !order) {
-      return { success: true, warning: 'Позиция не найдена на бирже, но все связанные лимитные ордера и триггеры успешно отменены.' };
+    if (allProvenNotExecuted) {
+      const first = results[0];
+      return {
+        executionState: 'NOT_EXECUTED',
+        success: false,
+        needsReconciliation: false,
+        reason: first?.reason || 'PRE_ORDER_REJECTED',
+        error: first?.error || 'Full close not executed on any configured account',
+        multiAccountExecutedCount: 0,
+        totalConfiguredAccounts: activeAccounts.length,
+        accountOutcomes,
+        ...(closeAttemptId ? { closeAttemptId } : {}),
+        ...(correlationId ? { correlationId } : {})
+      };
     }
 
-    return { success: true, data: order };
+    const unknownOrMixed = results.find(r => r.needsReconciliation || r.executionState === 'UNKNOWN') || results[0];
+    return {
+      executionState: 'UNKNOWN',
+      success: false,
+      orderId: results[0]?.orderId || results.find(r => r.orderId)?.orderId,
+      needsReconciliation: true,
+      reason: 'MULTI_ACCOUNT_CLOSE_UNCONFIRMED',
+      error: unknownOrMixed?.error || 'Неподтверждённое или частичное мультикакаунтовое закрытие позиции',
+      multiAccountExecutedCount: confirmedCount,
+      totalConfiguredAccounts: activeAccounts.length,
+      accountOutcomes,
+      ...(closeAttemptId ? { closeAttemptId } : {}),
+      ...(correlationId ? { correlationId } : {})
+    };
   } catch (err: any) {
-    return { success: false, error: deps.enrichExchangeError(err) };
+    return {
+      executionState: 'UNKNOWN',
+      success: false,
+      needsReconciliation: true,
+      reason: ORDER_OUTCOME_UNKNOWN,
+      error: sanitizeOutcomeErrorText(deps.enrichExchangeError(err)) || ORDER_OUTCOME_UNKNOWN,
+      ...(closeAttemptId ? { closeAttemptId } : {}),
+      ...(correlationId ? { correlationId } : {})
+    };
   }
 }
 

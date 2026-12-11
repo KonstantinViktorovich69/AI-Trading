@@ -7,6 +7,7 @@ import { evaluateEvidenceGate } from '../services/evidenceGate.ts';
 import { resolveEvidenceTrades } from '../services/tradeArchive.ts';
 import { getCostModel, getShadowTakerCostModel } from '../services/costModel.ts';
 import { formatPriceStr } from '../utils/pricePrecision.ts';
+import { normalizeOrderId, extractActualFillPrice, ORDER_OUTCOME_UNKNOWN } from '../services/realTradeEngine.ts';
 
 export interface RealTradeRouterContext {
   getGlobalSettings: () => any;
@@ -26,6 +27,7 @@ export interface RealTradeRouterContext {
   setRealPositionsCache: (cache: { data: any[]; lastUpdated: number }) => void;
   isRealTradingAllowed?: () => boolean;
   executeRealOpenOnExchange?: (symbol: string, side: string, amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
+  executeRealCloseOnExchange?: (symbol: string, side: string, options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) => Promise<any>;
   executeWithRetry?: <T>(fn: () => Promise<T>, opName?: string, retries?: number, delay?: number) => Promise<T>;
   formatFuturesSymbol?: (symbol: string, exchange?: string) => string;
   getGlobalTrueOhlcv?: () => Record<string, any>;
@@ -180,30 +182,103 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
         error: 'Real trading is disabled by ENABLE_REAL_TRADING guard (set ENABLE_REAL_TRADING=true in environment)'
       });
     }
-    const { symbol, side, amount } = req.body;
-    if (!symbol) {
+    const { symbol, side, amount, closeAttemptId, correlationId } = req.body || {};
+    if (!symbol || typeof symbol !== 'string' || !symbol.trim()) {
       return res.status(400).json({ success: false, error: 'Symbol is required' });
     }
-    const config = ctx.getGlobalSettings().exchangeApiConfig;
+    const config = ctx.getGlobalSettings()?.exchangeApiConfig;
     if (!config || !config.isEnabled) {
       return res.status(400).json({ success: false, error: 'Exchange API is not configured or disabled' });
     }
-    const client = ctx.getCcxtClient(config);
-    if (!client) {
-      return res.status(400).json({ success: false, error: 'Failed to initialize exchange client' });
+    if (!ctx.executeRealCloseOnExchange) {
+      return res.status(500).json({
+        success: false,
+        executionState: 'UNKNOWN',
+        needsReconciliation: true,
+        error: 'executeRealCloseOnExchange not configured in context'
+      });
     }
-    const formatSym = ctx.formatFuturesSymbol || ((s: string) => s);
-    const formattedSymbol = formatSym(symbol, normalizeExchangeId(config.exchange));
-    const closeSide = (side === 'BUY' || side === 'LONG' || side === 'buy' || side === 'long') ? 'sell' : 'buy';
+
+    const reqContractsNum = amount !== undefined && amount !== null ? Number(amount) : undefined;
+    const requestedContracts = (typeof reqContractsNum === 'number' && Number.isFinite(reqContractsNum) && reqContractsNum > 0)
+      ? reqContractsNum
+      : undefined;
+    const attemptId = (typeof closeAttemptId === 'string' && closeAttemptId.trim())
+      ? closeAttemptId.trim()
+      : `route_close_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
     try {
-      const execRetry = ctx.executeWithRetry || (async (fn: any) => fn());
-      const order = await execRetry(
-        () => client.createOrder(formattedSymbol, 'market', closeSide, amount, undefined, { reduceOnly: true }),
-        `realTradeClose for ${formattedSymbol}`
+      const result = await ctx.executeRealCloseOnExchange(
+        symbol.trim(),
+        side || 'SHORT',
+        {
+          closeAttemptId: attemptId,
+          ...(typeof correlationId === 'string' && correlationId.trim() ? { correlationId: correlationId.trim() } : {}),
+          ...(requestedContracts !== undefined ? { requestedContracts } : {})
+        }
       );
-      res.json({ success: true, data: order });
+
+      const orderId = result ? normalizeOrderId(result.orderId ?? result.data?.id) : undefined;
+      const closePrice = result
+        ? ((typeof result.closePrice === 'number' && Number.isFinite(result.closePrice) && result.closePrice > 0)
+          ? result.closePrice
+          : extractActualFillPrice(result.data))
+        : undefined;
+      const filledContracts = Number(result?.filledContracts ?? result?.data?.filled);
+      const remainingOk = result?.remainingContracts === undefined || Number(result.remainingContracts) === 0;
+      const isConfirmedFull =
+        Boolean(result) &&
+        result.success === true &&
+        result.executionState === 'CONFIRMED_FULL_CLOSE' &&
+        result.needsReconciliation !== true &&
+        Boolean(orderId) &&
+        typeof closePrice === 'number' && Number.isFinite(closePrice) && closePrice > 0 &&
+        Number.isFinite(filledContracts) && filledContracts > 0 &&
+        remainingOk;
+
+      if (isConfirmedFull) {
+        return res.status(200).json({
+          ...result,
+          success: true,
+          executionState: 'CONFIRMED_FULL_CLOSE',
+          orderId,
+          closePrice,
+          filledContracts,
+          remainingContracts: 0,
+          needsReconciliation: false,
+          closeAttemptId: result.closeAttemptId || attemptId
+        });
+      }
+
+      if (result && result.executionState === 'NOT_EXECUTED' && result.needsReconciliation === false) {
+        return res.status(400).json({
+          ...result,
+          success: false,
+          executionState: 'NOT_EXECUTED',
+          needsReconciliation: false,
+          closeAttemptId: result.closeAttemptId || attemptId
+        });
+      }
+
+      const isMalformedSuccess = Boolean(result && result.success === true);
+      return res.status(409).json({
+        ...(result && typeof result === 'object' ? result : {}),
+        success: false,
+        executionState: 'UNKNOWN',
+        needsReconciliation: true,
+        reason: result?.reason || (isMalformedSuccess ? 'MALFORMED_CLOSE_CONFIRMATION' : ORDER_OUTCOME_UNKNOWN),
+        error: result?.error || 'Unconfirmed or ambiguous close outcome on exchange; manual reconciliation required',
+        closeAttemptId: result?.closeAttemptId || attemptId
+      });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message || 'Error closing position on exchange' });
+      return res.status(409).json({
+        success: false,
+        executionState: 'UNKNOWN',
+        needsReconciliation: true,
+        reason: ORDER_OUTCOME_UNKNOWN,
+        error: ctx.enrichExchangeError ? ctx.enrichExchangeError(err) : (err?.message || 'Error closing position on exchange'),
+        closeAttemptId: attemptId
+      });
     }
   });
 

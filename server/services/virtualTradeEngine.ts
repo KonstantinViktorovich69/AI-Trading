@@ -16,6 +16,45 @@ import { scheduleModelV2RetrainIfNeeded } from './quantModelV2.ts';
 import { resolveActiveExchange } from './activeExchange.ts';
 import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 import { computeRealEquityUsd, computeTradeRiskUsd } from './realRiskGuard.ts';
+import { normalizeOrderId, extractActualFillPrice, ORDER_OUTCOME_UNKNOWN } from './realTradeEngine.ts';
+
+function sanitizeCloseError(err: unknown): string | undefined {
+  if (err === undefined || err === null) return undefined;
+  let msg: string;
+  if (typeof err === 'string') {
+    msg = err;
+  } else if (err instanceof Error) {
+    msg = err.message || err.name;
+  } else if (typeof err === 'object') {
+    const candidate = (err as any).message ?? (err as any).error ?? (err as any).reason;
+    msg = typeof candidate === 'string' ? candidate : '[error object]';
+  } else {
+    msg = String(err);
+  }
+  const trimmed = msg.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 500) : undefined;
+}
+
+function hasUnresolvedCloseState(trade: any): boolean {
+  if (!trade || !trade.isReal) return false;
+  if (trade.closeNeedsReconciliation === true) return true;
+  const cs = String(trade.closeState || '');
+  if (cs === 'PENDING' || cs === 'OPEN_UNKNOWN' || cs === 'UNKNOWN') return true;
+  if (
+    Array.isArray(trade.tpStages) &&
+    trade.tpStages.some(
+      (st: any) =>
+        st &&
+        (st.closeNeedsReconciliation === true ||
+          st.closeState === 'PENDING' ||
+          st.closeState === 'OPEN_UNKNOWN' ||
+          st.closeState === 'UNKNOWN')
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const lastAlivePersistMap = new Map<string, number>();
 
@@ -56,8 +95,8 @@ export interface VirtualTradeEngineDependencies {
   saveKnowledgeDB: (rule: any) => void;
   sendTelegramMessage: (text: string) => void;
   emitSignalsUpdated: () => void;
-  executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT') => Promise<any>;
-  executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number) => Promise<any>;
+  executeRealCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) => Promise<any>;
+  executeRealPartialCloseOnExchange: (symbol: string, side: 'LONG' | 'SHORT', ratio: number, options?: { closeAttemptId?: string; correlationId?: string; requestedContracts?: number }) => Promise<any>;
   executeRealOpenOnExchange: (symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number, stopLoss?: number, takeProfit?: number, options?: { maxNotionalUsd?: number }) => Promise<any>;
   setRealTradeSlTpOnExchange: (symbol: string, side: 'LONG' | 'SHORT', stopLoss?: number, takeProfit?: number) => Promise<boolean>;
   runAiGeneration: (params: any) => Promise<{ text?: string }>;
@@ -270,6 +309,44 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     // External manual exchange positions are never touched
     if (trade.isExternal || trade.isExchangeManual || trade.mode === 'EXTERNAL' || trade.id?.toString().includes('-external')) {
       continue;
+    }
+
+    // Fail-closed recovery & reconciliation guard for real trades with unresolved close intents
+    if (trade.isReal && trade.status === 'OPEN') {
+      let recoveredPending = false;
+      if (trade.closeState === 'PENDING') {
+        trade.closeState = 'OPEN_UNKNOWN';
+        trade.needsReconciliation = true;
+        trade.closeNeedsReconciliation = true;
+        if (!trade.closeReason) {
+          trade.closeReason = 'PENDING_CLOSE_REQUIRES_RECONCILIATION';
+        }
+        recoveredPending = true;
+      }
+      if (Array.isArray(trade.tpStages)) {
+        for (const st of trade.tpStages) {
+          if (st && st.closeState === 'PENDING') {
+            st.closeState = 'OPEN_UNKNOWN';
+            st.closeNeedsReconciliation = true;
+            if (!st.closeReason) {
+              st.closeReason = 'PENDING_PARTIAL_CLOSE_REQUIRES_RECONCILIATION';
+            }
+            trade.needsReconciliation = true;
+            trade.closeNeedsReconciliation = true;
+            recoveredPending = true;
+          }
+        }
+      }
+      if (recoveredPending) {
+        trade.isClosing = false;
+        try {
+          await deps.saveTradeDB(trade, true);
+        } catch {}
+        hasChanges = true;
+      }
+      if (hasUnresolvedCloseState(trade)) {
+        continue;
+      }
     }
 
     // 2.1 Update lastAliveAt in memory for open virtual trades (throttled DB write once per 60s)
@@ -520,48 +597,203 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     } else if (canonicalExitDecision.kind === 'PARTIAL_CLOSE' && !shouldClose) {
       const stageIdx = canonicalExitDecision.stageIndex ?? 0;
       const ratioToClose = canonicalExitDecision.closeRatio ?? 0.25;
-      const closedAmount = Number((trade.amount * ratioToClose).toFixed(2));
+      let closedAmount = Number((trade.amount * ratioToClose).toFixed(2));
       let partialClosePrice = currentPrice;
-      let realExecuted = true;
+      let actualRatioClosed = ratioToClose;
+      let realExecuted = trade.isReal ? false : true;
 
       if (trade.isReal) {
-        if (globalSettings.isAiPartialCloseRealEnabled !== false) {
-          try {
-            console.log(`[WATCHDOG MULTI-TP REAL EXE] Partial close of ${ratioToClose * 100}% on exchange for ${trade.symbol}...`);
-            const resPc = await deps.executeRealPartialCloseOnExchange(trade.symbol, trade.side, ratioToClose);
-            if (resPc && resPc.success && resPc.data) {
-              const ord = resPc.data;
-              if (ord.average || ord.price) {
-                partialClosePrice = ord.average || ord.price;
-              }
-            }
-            console.log(`[WATCHDOG MULTI-TP REAL EXE] Partial close completed. Fill Price: $${partialClosePrice}. Scheduling SL/TP re-sync in 5s...`);
-            setTimeout(() => {
-              if (trade.stopLoss) {
-                trade.isExchangeSlTpSynced = false;
-                trade.needsSlTpSync = true;
-                deps.saveTradeDB(trade, true);
-                deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit)
-                  .then(success => {
-                    if (success) {
-                      trade.isExchangeSlTpSynced = true;
-                      trade.needsSlTpSync = false;
-                      deps.saveTradeDB(trade, true);
-                    }
-                  })
-                  .catch(err => {
-                    console.log('[WATCHDOG MULTI-TP SL RE-SYNC ERR]:', err.message);
-                  });
-              }
-            }, 5000);
-          } catch (e: any) {
-            console.log(`[WATCHDOG MULTI-TP REAL EXE] Failed to execute partial TP order for ${trade.symbol}:`, e.message || e);
-            realExecuted = false;
-          }
-        } else {
+        if (globalSettings.isAiPartialCloseRealEnabled === false) {
           console.log(`[WATCHDOG MULTI-TP REAL BYPASS] Real partial close for ${trade.symbol} bypassed because isAiPartialCloseRealEnabled is false.`);
           deps.sendTelegramMessage(`🎯 <b>[Настройки] Фиксация Multi-TP пропущена</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nУровень ТР достигнут (${(ratioToClose * 100).toFixed(0)}%), но частичная фиксация отключена в настройках.`);
           realExecuted = false;
+        } else if (hasUnresolvedCloseState(trade)) {
+          realExecuted = false;
+        } else {
+          const closeAttemptId = `pclose_${trade.id}_s${stageIdx}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const stageObj = Array.isArray(trade.tpStages) ? trade.tpStages[stageIdx] : undefined;
+          const prevTradeCloseAttemptId = trade.closeAttemptId;
+          const prevTradeCloseKind = trade.closeKind;
+          const prevTradeCloseStageIndex = trade.closeStageIndex;
+          const prevTradeCloseRequestedAt = trade.closeRequestedAt;
+          const prevStageSnapshot = stageObj ? { ...stageObj } : undefined;
+
+          trade.closeAttemptId = closeAttemptId;
+          trade.closeState = 'PENDING';
+          trade.closeKind = 'PARTIAL';
+          trade.closeStageIndex = stageIdx;
+          trade.closeRequestedAt = Date.now();
+          trade.closeNeedsReconciliation = false;
+          if (stageObj) {
+            stageObj.closeAttemptId = closeAttemptId;
+            stageObj.closeState = 'PENDING';
+            stageObj.closeStageIndex = stageIdx;
+            stageObj.closeRequestedAt = trade.closeRequestedAt;
+            stageObj.closeNeedsReconciliation = false;
+          }
+
+          let intentSaved = false;
+          try {
+            await deps.saveTradeDB(trade, true);
+            intentSaved = true;
+          } catch (saveErr: any) {
+            const safeSaveErr = sanitizeCloseError(saveErr) || 'DURABLE_CLOSE_INTENT_SAVE_FAILED';
+            trade.closeState = 'NOT_EXECUTED';
+            trade.closeNeedsReconciliation = false;
+            trade.closeReason = 'DURABLE_CLOSE_INTENT_SAVE_FAILED';
+            trade.closeError = safeSaveErr;
+            trade.closeAttemptId = prevTradeCloseAttemptId;
+            trade.closeKind = prevTradeCloseKind;
+            trade.closeStageIndex = prevTradeCloseStageIndex;
+            trade.closeRequestedAt = prevTradeCloseRequestedAt;
+            if (stageObj && prevStageSnapshot) {
+              Object.assign(stageObj, prevStageSnapshot, {
+                closeState: 'NOT_EXECUTED',
+                closeNeedsReconciliation: false,
+                closeReason: 'DURABLE_CLOSE_INTENT_SAVE_FAILED',
+                closeError: safeSaveErr
+              });
+            }
+            realExecuted = false;
+          }
+
+          if (intentSaved) {
+            let resPc: any;
+            let partialThrownErr: any = null;
+            try {
+              console.log(`[WATCHDOG MULTI-TP REAL EXE] Partial close of ${ratioToClose * 100}% on exchange for ${trade.symbol}...`);
+              resPc = await deps.executeRealPartialCloseOnExchange(trade.symbol, trade.side, ratioToClose, {
+                closeAttemptId,
+                correlationId: trade.correlationId
+              });
+            } catch (e: any) {
+              partialThrownErr = e;
+              console.log(`[WATCHDOG MULTI-TP REAL EXE] Failed to execute partial TP order for ${trade.symbol}:`, e?.message || e);
+            }
+
+            const partialOrderId = resPc ? normalizeOrderId(resPc.orderId ?? resPc.data?.id) : undefined;
+            const rawFillPrice = resPc
+              ? ((typeof resPc.closePrice === 'number' && Number.isFinite(resPc.closePrice) && resPc.closePrice > 0)
+                ? resPc.closePrice
+                : extractActualFillPrice(resPc.data))
+              : undefined;
+            const filledNum = Number(resPc?.filledContracts ?? resPc?.closedContracts ?? resPc?.data?.filled);
+            const remainingNum = Number(resPc?.remainingContracts);
+            const isConfirmedPartial =
+              !partialThrownErr &&
+              Boolean(resPc) &&
+              resPc.success === true &&
+              resPc.executionState === 'CONFIRMED_PARTIAL_CLOSE' &&
+              resPc.needsReconciliation !== true &&
+              Boolean(partialOrderId) &&
+              typeof rawFillPrice === 'number' &&
+              Number.isFinite(rawFillPrice) &&
+              rawFillPrice > 0 &&
+              Number.isFinite(filledNum) &&
+              filledNum > 0 &&
+              Number.isFinite(remainingNum) &&
+              remainingNum > 0;
+
+            if (isConfirmedPartial) {
+              partialClosePrice = rawFillPrice!;
+              const prevAmount = Number(trade.amount || 0);
+              const totalPreContracts = filledNum + remainingNum;
+              actualRatioClosed = totalPreContracts > 0 ? Math.min(1, filledNum / totalPreContracts) : ratioToClose;
+              closedAmount = Number((prevAmount * actualRatioClosed).toFixed(2));
+              realExecuted = true;
+
+              const confirmedAt = Date.now();
+              trade.closeState = 'CONFIRMED_PARTIAL_CLOSE';
+              trade.closeOrderId = partialOrderId;
+              trade.closePrice = partialClosePrice;
+              trade.closePriceSource = 'ACTUAL_FILL';
+              if (typeof resPc.requestedContracts === 'number') {
+                trade.requestedContracts = resPc.requestedContracts;
+              }
+              trade.filledContracts = filledNum;
+              trade.remainingContracts = remainingNum;
+              trade.closeConfirmedAt = confirmedAt;
+              trade.closeNeedsReconciliation = false;
+              if (resPc.warning) {
+                trade.closeWarning = sanitizeCloseError(resPc.warning);
+              }
+
+              if (stageObj) {
+                stageObj.closeState = 'CONFIRMED_PARTIAL_CLOSE';
+                stageObj.closeOrderId = partialOrderId;
+                stageObj.closePrice = partialClosePrice;
+                stageObj.requestedContracts = resPc.requestedContracts;
+                stageObj.filledContracts = filledNum;
+                stageObj.remainingContracts = remainingNum;
+                stageObj.closeConfirmedAt = confirmedAt;
+                stageObj.closeNeedsReconciliation = false;
+              }
+
+              console.log(`[WATCHDOG MULTI-TP REAL EXE] Partial close completed. Fill Price: $${partialClosePrice}. Scheduling SL/TP re-sync in 5s...`);
+              setTimeout(() => {
+                if (trade.stopLoss) {
+                  trade.isExchangeSlTpSynced = false;
+                  trade.needsSlTpSync = true;
+                  deps.saveTradeDB(trade, true);
+                  deps.setRealTradeSlTpOnExchange(trade.symbol, trade.side, trade.stopLoss, trade.takeProfit)
+                    .then(success => {
+                      if (success) {
+                        trade.isExchangeSlTpSynced = true;
+                        trade.needsSlTpSync = false;
+                        deps.saveTradeDB(trade, true);
+                      }
+                    })
+                    .catch(err => {
+                      console.log('[WATCHDOG MULTI-TP SL RE-SYNC ERR]:', err.message);
+                    });
+                }
+              }, 5000);
+            } else if (!partialThrownErr && resPc && resPc.executionState === 'NOT_EXECUTED' && resPc.needsReconciliation === false) {
+              realExecuted = false;
+              trade.closeState = 'NOT_EXECUTED';
+              trade.closeNeedsReconciliation = false;
+              trade.closeReason = resPc.reason || 'PARTIAL_CLOSE_NOT_EXECUTED';
+              trade.closeError = sanitizeCloseError(resPc.error);
+              if (stageObj) {
+                stageObj.closeState = 'NOT_EXECUTED';
+                stageObj.closeNeedsReconciliation = false;
+                stageObj.closeReason = trade.closeReason;
+                stageObj.closeError = trade.closeError;
+              }
+              try {
+                await deps.saveTradeDB(trade, true);
+              } catch {}
+              hasChanges = true;
+            } else {
+              realExecuted = false;
+              const isMalformed = !partialThrownErr && resPc?.success === true;
+              const failReason = resPc?.reason || (isMalformed ? 'MALFORMED_PARTIAL_CLOSE_CONFIRMATION' : ORDER_OUTCOME_UNKNOWN);
+              const failErr = sanitizeCloseError(partialThrownErr || resPc?.error) || failReason;
+
+              trade.closeState = 'OPEN_UNKNOWN';
+              trade.needsReconciliation = true;
+              trade.closeNeedsReconciliation = true;
+              if (partialOrderId) trade.closeOrderId = partialOrderId;
+              trade.closeReason = failReason;
+              trade.closeError = failErr;
+              if (typeof resPc?.requestedContracts === 'number') trade.requestedContracts = resPc.requestedContracts;
+              if (Number.isFinite(filledNum) && filledNum > 0) trade.filledContracts = filledNum;
+              if (Number.isFinite(remainingNum) && remainingNum >= 0) trade.remainingContracts = remainingNum;
+              if (resPc?.warning) trade.closeWarning = sanitizeCloseError(resPc.warning);
+
+              if (stageObj) {
+                stageObj.closeState = 'OPEN_UNKNOWN';
+                stageObj.closeNeedsReconciliation = true;
+                if (partialOrderId) stageObj.closeOrderId = partialOrderId;
+                stageObj.closeReason = failReason;
+                stageObj.closeError = failErr;
+              }
+              try {
+                await deps.saveTradeDB(trade, true);
+              } catch {}
+              hasChanges = true;
+            }
+          }
         }
       }
 
@@ -597,7 +829,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
 
         if (isVirtualCredit) {
           if (deps.commitPaperCloseTx) {
-            const closeRatioFrac = prevAmount > 0 ? Math.min(1, closedAmount / prevAmount) : ratioToClose;
+            const closeRatioFrac = prevAmount > 0 ? Math.min(1, closedAmount / prevAmount) : actualRatioClosed;
             const tx = await deps.commitPaperCloseTx({
               tradeId: trade.id,
               closeEventId: `PARTIAL_WD_${trade.id}_S${stageIdx}_${Date.now()}`,
@@ -629,7 +861,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
         }
 
         if (trade.isReal) {
-          deps.sendTelegramMessage(`🎯 <b>Multi-TP Шаг #${stageIdx + 1} Достигнут (закрыто ${(ratioToClose * 100).toFixed(0)}%)!</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nЦена: $${formatPriceStr(currentPrice)}\nСЛ перенесен: $${formatPriceStr(trade.stopLoss)}`);
+          deps.sendTelegramMessage(`🎯 <b>Multi-TP Шаг #${stageIdx + 1} Достигнут (закрыто ${(actualRatioClosed * 100).toFixed(0)}%)!</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nЦена: $${formatPriceStr(partialClosePrice)}\nСЛ перенесен: $${formatPriceStr(trade.stopLoss)}`);
         }
 
         await deps.saveTradeDB(trade, true);
@@ -643,7 +875,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
     }
 
     if (shouldClose && trade.isReal && reason.startsWith('PTTP')) {
-      deps.sendTelegramMessage(`🏆 <b>PTTP: Профессиональная фиксация прибыли!</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nНаправление: <b>${trade.side}</b>\nДвижение цены: <b>+${unleveragedPnlNow.toFixed(2)}%</b> (чистый профит без плеча)\nЗафиксировано прибыли по позиции: <b>+${pnlNow.toFixed(2)}%</b> (с плечом)\nПиковое движение: +${maxUnleveragedReached.toFixed(2)}%\n\n<i>Агент зафиксировал прибыль, защитив доход от разворота рынка!</i>`);
+      (trade as any).pendingCloseTelegramKind = 'PTTP';
     }
 
     const unleveragedPnl = (Math.abs(currentPrice - trade.entryPrice) / trade.entryPrice) * 100;
@@ -803,7 +1035,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
       shouldClose = true;
       reason = `Emergency Hard Stop: Превышен критический лимит убытка (-35%) после полной отработки сетки усреднения! Позиция принудительно закрыта.`;
       if (trade.isReal) {
-        deps.sendTelegramMessage(`💥 <b>Emergency Hard Stop (Аварийный Стоп)!</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nНаправление: <b>${trade.side}</b>\nТекущий убыток: <b>${pnlNow.toFixed(2)}%</b>\n\n<i>Позиция закрыта аварийной системой защиты рисков для предотвращения ликвидации счета!</i>`);
+        (trade as any).pendingCloseTelegramKind = 'EMERGENCY_HARD_STOP';
       }
     }
 
@@ -1075,6 +1307,11 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
 
     // Position Closure handling
     if (shouldClose) {
+      if (trade.isReal && hasUnresolvedCloseState(trade)) {
+        trade.isClosing = false;
+        continue;
+      }
+
       trade.isClosing = true;
       let finalClosePrice = currentPrice;
 
@@ -1084,32 +1321,133 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
       }
 
       if (trade.isReal) {
+        const closeAttemptId = `fclose_${trade.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const prevTradeCloseAttemptId = trade.closeAttemptId;
+        const prevTradeCloseKind = trade.closeKind;
+        const prevTradeCloseRequestedAt = trade.closeRequestedAt;
+
+        let realCloseConfirmed = false;
         try {
-          console.log(`[WATCHDOG REAL CLOSE] Requesting closure on exchange for ${trade.symbol}...`);
-          const res = await deps.executeRealCloseOnExchange(trade.symbol, trade.side);
-          if (res && res.success && res.data) {
-            const ord = res.data;
-            if (ord.average || ord.price) {
-              finalClosePrice = ord.average || ord.price;
-              console.log(`[WATCHDOG REAL CLOSE RESULT] Exchange completed successfully. Fill Price: $${finalClosePrice} vs feed: $${currentPrice}`);
-            }
+          trade.closeAttemptId = closeAttemptId;
+          trade.closeState = 'PENDING';
+          trade.closeKind = 'FULL';
+          trade.closeRequestedAt = Date.now();
+          trade.closeNeedsReconciliation = false;
+
+          try {
+            await deps.saveTradeDB(trade, true);
+          } catch (saveErr: any) {
+            trade.status = 'OPEN';
+            trade.closeState = 'NOT_EXECUTED';
+            trade.closeNeedsReconciliation = false;
+            trade.closeReason = 'DURABLE_CLOSE_INTENT_SAVE_FAILED';
+            trade.closeError = sanitizeCloseError(saveErr) || 'DURABLE_CLOSE_INTENT_SAVE_FAILED';
+            trade.closeAttemptId = prevTradeCloseAttemptId;
+            trade.closeKind = prevTradeCloseKind;
+            trade.closeRequestedAt = prevTradeCloseRequestedAt;
+            continue;
           }
-        } catch (e: any) {
-          trade.isClosing = false;
-          console.log(`[WATCHDOG REAL CLOSE ERROR] Failed to close ${trade.symbol}:`, e.message || e);
+
+          let res: any;
+          let closeThrownErr: any = null;
+          try {
+            console.log(`[WATCHDOG REAL CLOSE] Requesting closure on exchange for ${trade.symbol}...`);
+            res = await deps.executeRealCloseOnExchange(trade.symbol, trade.side, {
+              closeAttemptId,
+              correlationId: trade.correlationId
+            });
+          } catch (e: any) {
+            closeThrownErr = e;
+            console.log(`[WATCHDOG REAL CLOSE ERROR] Failed to close ${trade.symbol}:`, e?.message || e);
+          }
+
+          const closeOrderId = res ? normalizeOrderId(res.orderId ?? res.data?.id) : undefined;
+          const actualClosePrice = res
+            ? ((typeof res.closePrice === 'number' && Number.isFinite(res.closePrice) && res.closePrice > 0)
+              ? res.closePrice
+              : extractActualFillPrice(res.data))
+            : undefined;
+          const filledNum = Number(res?.filledContracts ?? res?.data?.filled);
+          const remainingOk = res?.remainingContracts === undefined || Number(res.remainingContracts) === 0;
+          const isConfirmedFull =
+            !closeThrownErr &&
+            Boolean(res) &&
+            res.success === true &&
+            res.executionState === 'CONFIRMED_FULL_CLOSE' &&
+            res.needsReconciliation !== true &&
+            Boolean(closeOrderId) &&
+            typeof actualClosePrice === 'number' &&
+            Number.isFinite(actualClosePrice) &&
+            actualClosePrice > 0 &&
+            Number.isFinite(filledNum) &&
+            filledNum > 0 &&
+            remainingOk;
+
+          if (!isConfirmedFull) {
+            if (!closeThrownErr && res && res.executionState === 'NOT_EXECUTED' && res.needsReconciliation === false) {
+              trade.status = 'OPEN';
+              trade.closeState = 'NOT_EXECUTED';
+              trade.closeNeedsReconciliation = false;
+              trade.closeReason = res.reason || 'CLOSE_NOT_EXECUTED';
+              trade.closeError = sanitizeCloseError(res.error);
+            } else {
+              const isMalformed = !closeThrownErr && res?.success === true;
+              const failReason = res?.reason || (isMalformed ? 'MALFORMED_CLOSE_CONFIRMATION' : ORDER_OUTCOME_UNKNOWN);
+              const failErr = sanitizeCloseError(closeThrownErr || res?.error) || failReason;
+
+              trade.status = 'OPEN';
+              trade.closeState = 'OPEN_UNKNOWN';
+              trade.needsReconciliation = true;
+              trade.closeNeedsReconciliation = true;
+              if (closeOrderId) trade.closeOrderId = closeOrderId;
+              trade.closeReason = failReason;
+              trade.closeError = failErr;
+              if (typeof res?.requestedContracts === 'number') trade.requestedContracts = res.requestedContracts;
+              if (Number.isFinite(filledNum) && filledNum > 0) trade.filledContracts = filledNum;
+              if (typeof res?.remainingContracts === 'number') trade.remainingContracts = res.remainingContracts;
+              if (res?.warning) trade.closeWarning = sanitizeCloseError(res.warning);
+            }
+
+            try {
+              await deps.saveTradeDB(trade, true);
+            } catch {}
+            hasChanges = true;
+            continue;
+          }
+
+          realCloseConfirmed = true;
+          finalClosePrice = actualClosePrice!;
+          trade.closePriceSource = 'ACTUAL_FILL';
+          trade.closeState = 'CONFIRMED_FULL_CLOSE';
+          trade.closeOrderId = closeOrderId;
+          trade.closeConfirmedAt = Date.now();
+          trade.closeNeedsReconciliation = false;
+          trade.needsReconciliation = false;
+          trade.filledContracts = filledNum;
+          trade.remainingContracts = 0;
+          if (typeof res.requestedContracts === 'number') trade.requestedContracts = res.requestedContracts;
+          if (res.warning) trade.closeWarning = sanitizeCloseError(res.warning);
+          console.log(`[WATCHDOG REAL CLOSE RESULT] Exchange completed successfully. Fill Price: $${finalClosePrice} vs feed: $${currentPrice}`);
+        } finally {
+          if (!realCloseConfirmed) {
+            trade.isClosing = false;
+          }
         }
       }
 
-      if (!finalClosePrice || finalClosePrice <= 0) {
-        finalClosePrice = trade.entryPrice;
-        trade.closePriceSource = 'ENTRY_FALLBACK';
-        trade.closeReasonCode = 'STALE_UNPRICED';
-      } else if (finalClosePrice === trade.entryPrice && staleSeen) {
-        trade.closePriceSource = 'ENTRY_FALLBACK';
-        trade.closeReasonCode = 'STALE_UNPRICED';
+      if (!trade.isReal) {
+        if (!finalClosePrice || finalClosePrice <= 0) {
+          finalClosePrice = trade.entryPrice;
+          trade.closePriceSource = 'ENTRY_FALLBACK';
+          trade.closeReasonCode = 'STALE_UNPRICED';
+        } else if (finalClosePrice === trade.entryPrice && staleSeen) {
+          trade.closePriceSource = 'ENTRY_FALLBACK';
+          trade.closeReasonCode = 'STALE_UNPRICED';
+        }
       }
 
       trade.status = 'CLOSED';
+      trade.isClosing = false;
       if (!trade.isReal && gapOutcome && gapOutcome.terminal) {
         trade.closeTime = gapOutcome.terminal.eventTime;
         trade.closeDetectedAt = Date.now();
@@ -1428,7 +1766,15 @@ PnL %: ${trade.pnlPercent?.toFixed(2)}% (${trade.pnl?.toFixed(2)} USDT)
       }
 
       if (trade.isReal) {
-        deps.sendTelegramMessage(`🛡️ <b>Watchdog: ${reason}</b>\n\nSymbol: ${trade.symbol}\nPnL: ${(trade.pnl ?? 0) > 0 ? '+' : ''}${(trade.pnl ?? 0).toFixed(2)} USDT (${(trade.pnlPercent ?? 0).toFixed(2)}%)`);
+        const alertKind = (trade as any).pendingCloseTelegramKind;
+        delete (trade as any).pendingCloseTelegramKind;
+        if (alertKind === 'PTTP') {
+          deps.sendTelegramMessage(`🏆 <b>PTTP: Профессиональная фиксация прибыли!</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nНаправление: <b>${trade.side}</b>\nДвижение цены: <b>+${unleveragedPnlNow.toFixed(2)}%</b> (чистый профит без плеча)\nЗафиксировано прибыли по позиции: <b>+${(trade.pnlPercent ?? pnlNow).toFixed(2)}%</b> (с плечом)\nПиковое движение: +${maxUnleveragedReached.toFixed(2)}%\n\n<i>Агент зафиксировал прибыль, защитив доход от разворота рынка!</i>`);
+        } else if (alertKind === 'EMERGENCY_HARD_STOP') {
+          deps.sendTelegramMessage(`💥 <b>Emergency Hard Stop (Аварийный Стоп)!</b>\n\nМонета: <b>${trade.symbol.replace(/[\/:]/g, '')}</b>\nНаправление: <b>${trade.side}</b>\nИтоговый PnL: <b>${(trade.pnlPercent ?? pnlNow).toFixed(2)}%</b>\n\n<i>Позиция закрыта аварийной системой защиты рисков для предотвращения ликвидации счета!</i>`);
+        } else {
+          deps.sendTelegramMessage(`🛡️ <b>Watchdog: ${reason}</b>\n\nSymbol: ${trade.symbol}\nPnL: ${(trade.pnl ?? 0) > 0 ? '+' : ''}${(trade.pnl ?? 0).toFixed(2)} USDT (${(trade.pnlPercent ?? 0).toFixed(2)}%)`);
+        }
       }
       hasChanges = true;
     }

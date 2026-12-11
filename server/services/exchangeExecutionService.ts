@@ -1,5 +1,5 @@
 import { logStructured } from '../utils/logger.ts';
-import { type RealTradeEngineDependencies, executeWithRetry as engineExecuteWithRetry, getAllConfiguredExchangeAccounts as engineGetAllConfiguredExchangeAccounts, executeRealOpenOnExchange as engineExecuteRealOpenOnExchange, setRealTradeSlTpOnExchange as engineSetRealTradeSlTpOnExchange, cancelAllOrdersAndTriggers as engineCancelAllOrdersAndTriggers, executeRealPartialCloseOnExchange as engineExecuteRealPartialCloseOnExchange, executeRealCloseOnExchange as engineExecuteRealCloseOnExchange, getCcxtClient as engineGetCcxtClient, getCcxtClientConstructionCount as engineGetCcxtClientConstructionCount, type RealTradeExecutionResult } from './realTradeEngine.ts';
+import { type RealTradeEngineDependencies, type RealCloseOptions, executeWithRetry as engineExecuteWithRetry, getAllConfiguredExchangeAccounts as engineGetAllConfiguredExchangeAccounts, executeRealOpenOnExchange as engineExecuteRealOpenOnExchange, setRealTradeSlTpOnExchange as engineSetRealTradeSlTpOnExchange, cancelAllOrdersAndTriggers as engineCancelAllOrdersAndTriggers, executeRealPartialCloseOnExchange as engineExecuteRealPartialCloseOnExchange, executeRealCloseOnExchange as engineExecuteRealCloseOnExchange, getCcxtClient as engineGetCcxtClient, getCcxtClientConstructionCount as engineGetCcxtClientConstructionCount, type RealTradeExecutionResult } from './realTradeEngine.ts';
 
 export interface ExchangeExecutionServiceDependencies {
   isRealTradingAllowed: () => boolean;
@@ -84,12 +84,12 @@ export class ExchangeExecutionService {
     return engineCancelAllOrdersAndTriggers(client, formattedSymbol, this.getRealTradeEngineDeps(), force);
   }
 
-  public async executeRealPartialCloseOnExchange(symbol: string, side: string, ratio: number): Promise<RealTradeExecutionResult> {
-    return engineExecuteRealPartialCloseOnExchange(symbol, side, ratio, this.getRealTradeEngineDeps());
+  public async executeRealPartialCloseOnExchange(symbol: string, side: string, ratio: number, options?: RealCloseOptions): Promise<RealTradeExecutionResult> {
+    return engineExecuteRealPartialCloseOnExchange(symbol, side, ratio, this.getRealTradeEngineDeps(), options);
   }
 
-  public async executeRealCloseOnExchange(symbol: string, side: string): Promise<RealTradeExecutionResult> {
-    return engineExecuteRealCloseOnExchange(symbol, side, this.getRealTradeEngineDeps());
+  public async executeRealCloseOnExchange(symbol: string, side: string, options?: RealCloseOptions): Promise<RealTradeExecutionResult> {
+    return engineExecuteRealCloseOnExchange(symbol, side, this.getRealTradeEngineDeps(), options);
   }
 
   public async pingExchangeServer(): Promise<void> {

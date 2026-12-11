@@ -93,4 +93,102 @@ describe('TradeManagerService', () => {
     expect(sendTelegramSpy).toHaveBeenCalled();
     expect(saveBalanceSpy).toHaveBeenCalled();
   });
+
+  it('23-24. Real trade is NOT marked CLOSED before confirmation, does not compute fake PnL on UNKNOWN/failure, and never emits confirmed close claim when unconfirmed', async () => {
+    const realTradeUnknown: any = {
+      id: 'rt_cb_1',
+      symbol: 'BTC/USDT',
+      side: 'LONG',
+      status: 'OPEN',
+      entryPrice: 60000,
+      currentPrice: 58000,
+      amount: 100,
+      leverage: 5,
+      isReal: true,
+      exchangeOrderId: 'entry-cb-1'
+    };
+
+    const realTradeConfirmed: any = {
+      id: 'rt_cb_2',
+      symbol: 'ETH/USDT',
+      side: 'SHORT',
+      status: 'OPEN',
+      entryPrice: 3000,
+      currentPrice: 3100,
+      amount: 50,
+      leverage: 5,
+      isReal: true,
+      exchangeOrderId: 'entry-cb-2'
+    };
+
+    const telegramMessages: string[] = [];
+    let observedStatusDuringCloseCall: string | undefined;
+
+    const executeCloseSpy = vi.fn(async (sym: string) => {
+      if (sym === 'BTC/USDT') {
+        observedStatusDuringCloseCall = realTradeUnknown.status;
+        return {
+          executionState: 'UNKNOWN',
+          success: false,
+          needsReconciliation: true,
+          reason: 'ORDER_OUTCOME_UNKNOWN',
+          error: 'ETIMEDOUT'
+        };
+      }
+      return {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'cb-eth-ord-1',
+        closePrice: 3090,
+        filledContracts: 1,
+        remainingContracts: 0,
+        needsReconciliation: false
+      };
+    });
+
+    const manager = new TradeManagerService({
+      getVirtualTrades: () => [realTradeUnknown, realTradeConfirmed],
+      getGlobalSettings: () => ({ exchangeApiConfig: { isEnabled: false } }),
+      getGlobalCcxtTickers: () => ({}),
+      getWsTickers: () => ({}),
+      getGlobalTrueOhlcv: () => ({}),
+      getGlobalMarketPulse: () => ({ sentiment: 'NEUTRAL', bias: 0 }),
+      getAiKnowledgeBase: () => [],
+      getCcxtClient: vi.fn(),
+      executeWithRetry: vi.fn(),
+      saveTradeDB: vi.fn(async () => {}),
+      saveBalanceDB: vi.fn(),
+      saveKnowledgeDB: vi.fn(),
+      sendTelegramMessage: vi.fn((txt: string) => { telegramMessages.push(txt); }),
+      emitSignalsUpdated: vi.fn(),
+      executeRealCloseOnExchange: executeCloseSpy,
+      executeRealPartialCloseOnExchange: vi.fn(),
+      executeRealOpenOnExchange: vi.fn(),
+      setRealTradeSlTpOnExchange: vi.fn(),
+      runAiGeneration: vi.fn()
+    }, { virtualBalance: 1000 });
+
+    await manager.triggerCircuitBreaker('Real Account Drawdown Limit (-3.0%) breached!');
+
+    // Status must NOT have been marked CLOSED before exchange execution completed
+    expect(observedStatusDuringCloseCall).toBe('OPEN');
+
+    // Unconfirmed BTC trade remains OPEN with reconciliation flags and NO fake PnL
+    expect(realTradeUnknown.status).toBe('OPEN');
+    expect(realTradeUnknown.closeState).toBe('OPEN_UNKNOWN');
+    expect(realTradeUnknown.needsReconciliation).toBe(true);
+    expect(realTradeUnknown.closeNeedsReconciliation).toBe(true);
+    expect(realTradeUnknown.pnl).toBeUndefined();
+    expect(realTradeUnknown.closePrice).toBeUndefined();
+
+    // Confirmed ETH trade closed strictly at actual fill price 3090
+    expect(realTradeConfirmed.status).toBe('CLOSED');
+    expect(realTradeConfirmed.closePrice).toBe(3090);
+    expect(realTradeConfirmed.closeOrderId).toBe('cb-eth-ord-1');
+
+    // No Telegram message falsely claims all real positions were confirmed closed
+    expect(telegramMessages.some(m => m.includes('All active REAL positions are being forcibly market-closed'))).toBe(false);
+    expect(telegramMessages.some(m => m.includes('reconciliation') || m.includes('UNKNOWN') || m.includes('OPEN_UNKNOWN'))).toBe(true);
+  });
 });
+

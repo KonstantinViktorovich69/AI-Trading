@@ -630,7 +630,18 @@ describe('Round 12 Verification Suite (M0.3 & N1-N6)', () => {
       saveKnowledgeDB: () => {},
       sendTelegramMessage: () => {},
       emitSignalsUpdated: () => {},
-      executeRealCloseOnExchange: async () => { realClosedCount++; return { success: true, closePrice: 93.5 }; },
+      executeRealCloseOnExchange: async () => {
+        realClosedCount++;
+        return {
+          success: true,
+          executionState: 'CONFIRMED_FULL_CLOSE',
+          orderId: 'ord_r12_close_1',
+          closePrice: 93.5,
+          filledContracts: 1,
+          remainingContracts: 0,
+          needsReconciliation: false
+        };
+      },
       executeRealPartialCloseOnExchange: async () => ({ success: true }),
       executeRealOpenOnExchange: async () => ({ success: true }),
       setRealTradeSlTpOnExchange: async () => true,
