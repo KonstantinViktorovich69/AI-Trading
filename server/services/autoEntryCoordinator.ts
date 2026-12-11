@@ -1,9 +1,132 @@
 import { evaluateEntryDecision, getApprovedExecutionSide, type EntryDecision, type StrategyMarketInput } from './strategyEngine.ts';
 import { type DecisionCorrelationContext, type AgentDecisionEnvelope, evaluateCommitteeConsensus, createAiFallbackDecision } from './agentEngine.ts';
-import { runCanonicalAutoEntry, type AutoEntryExecutionPort, type AutoEntryParams, type AutoEntryResult } from './autoEntryService.ts';
+import {
+  runCanonicalAutoEntry,
+  normalizeExchangeOrderId,
+  sanitizeAccountOutcomes,
+  sanitizeSafeErrorText,
+  type AutoEntryExecutionPort,
+  type AutoEntryParams,
+  type AutoEntryResult
+} from './autoEntryService.ts';
 import { AtomicStateStore, dbAtomicStore, type DurableCommitResult } from '../atomicDbSaver.ts';
 import { executePaperTradeOpenTransaction, executePaperTradeCloseTransaction } from './paperTradeTransaction.ts';
 import { type TradeIntent } from '../types/tradeIntent.ts';
+
+function buildUnifiedReconciliationMetadata(
+  trade: any,
+  existingMeta: any,
+  fallbackTimestamp: number
+): Record<string, any> {
+  const tradeMeta = trade?.reconciliationMetadata && typeof trade.reconciliationMetadata === 'object'
+    ? trade.reconciliationMetadata
+    : {};
+  const priorMeta = existingMeta && typeof existingMeta === 'object' ? existingMeta : {};
+
+  const orderId =
+    normalizeExchangeOrderId(trade?.exchangeOrderId) ||
+    normalizeExchangeOrderId(tradeMeta.orderId) ||
+    normalizeExchangeOrderId(priorMeta.orderId);
+
+  const accountOutcomes = sanitizeAccountOutcomes(
+    trade?.accountOutcomes ?? tradeMeta.accountOutcomes ?? priorMeta.accountOutcomes
+  );
+
+  let needsReconciliation: boolean;
+  if (trade?.status === 'OPEN_UNKNOWN') {
+    needsReconciliation = true;
+  } else if (trade?.status === 'CANCELLED') {
+    needsReconciliation = false;
+  } else if (trade?.status === 'OPEN') {
+    needsReconciliation = typeof trade?.needsReconciliation === 'boolean' ? trade.needsReconciliation : false;
+  } else {
+    needsReconciliation = Boolean(trade?.needsReconciliation ?? tradeMeta.needsReconciliation ?? priorMeta.needsReconciliation);
+  }
+
+  const reasonCandidate = tradeMeta.reason ?? priorMeta.reason;
+  const reason = typeof reasonCandidate === 'string' && reasonCandidate.trim().length > 0
+    ? reasonCandidate.trim()
+    : undefined;
+
+  const errorCandidate = tradeMeta.error ?? priorMeta.error ?? (
+    (trade?.status === 'OPEN_UNKNOWN' || trade?.status === 'CANCELLED') ? trade?.closeReason : undefined
+  );
+  const error = sanitizeSafeErrorText(errorCandidate);
+
+  return {
+    attemptCount: trade?.reconciliationAttemptCount || tradeMeta.attemptCount || priorMeta.attemptCount || 1,
+    intentTimestamp: trade?.intentTimestamp || tradeMeta.intentTimestamp || priorMeta.intentTimestamp || fallbackTimestamp,
+    source: trade?.decisionSource || tradeMeta.source || priorMeta.source || 'COMMITTEE',
+    needsReconciliation,
+    ...(orderId !== undefined ? { orderId } : {}),
+    ...(reason !== undefined ? { reason } : {}),
+    ...(error !== undefined ? { error } : {}),
+    ...(accountOutcomes !== undefined ? { accountOutcomes } : {})
+  };
+}
+
+function buildUnifiedTradeResult(
+  trade: any,
+  existingTradeResult: any,
+  extraReason?: string
+): Record<string, any> | undefined {
+  if (!trade || !['OPEN', 'OPEN_UNKNOWN', 'CANCELLED'].includes(trade.status)) {
+    return existingTradeResult;
+  }
+  const priorResult = existingTradeResult && typeof existingTradeResult === 'object' ? existingTradeResult : {};
+  const tradeMeta = trade.reconciliationMetadata && typeof trade.reconciliationMetadata === 'object'
+    ? trade.reconciliationMetadata
+    : {};
+
+  const orderId =
+    normalizeExchangeOrderId(trade.exchangeOrderId) ||
+    normalizeExchangeOrderId(priorResult.orderId) ||
+    normalizeExchangeOrderId(tradeMeta.orderId);
+
+  const entryPrice =
+    typeof trade.entryPrice === 'number' && Number.isFinite(trade.entryPrice) && trade.entryPrice > 0
+      ? trade.entryPrice
+      : (typeof priorResult.entryPrice === 'number' && Number.isFinite(priorResult.entryPrice) && priorResult.entryPrice > 0
+          ? priorResult.entryPrice
+          : undefined);
+
+  const side = trade.side || priorResult.side;
+
+  const needsReconciliation =
+    trade.status === 'OPEN_UNKNOWN'
+      ? true
+      : trade.status === 'CANCELLED'
+        ? false
+        : (typeof trade.needsReconciliation === 'boolean' ? trade.needsReconciliation : false);
+
+  const rawReason =
+    priorResult.reason ??
+    ((trade.status === 'OPEN_UNKNOWN' || trade.status === 'CANCELLED') ? (tradeMeta.reason && trade.status === 'CANCELLED' ? tradeMeta.reason : trade.closeReason) : undefined) ??
+    extraReason;
+  const reason = typeof rawReason === 'string' && rawReason.trim().length > 0 ? rawReason.trim() : undefined;
+
+  const rawError =
+    priorResult.error ??
+    tradeMeta.error ??
+    ((trade.status === 'OPEN_UNKNOWN' || trade.status === 'CANCELLED') ? trade.closeReason : undefined);
+  const error = sanitizeSafeErrorText(rawError);
+
+  const accountOutcomes = sanitizeAccountOutcomes(
+    trade.accountOutcomes ?? priorResult.accountOutcomes ?? tradeMeta.accountOutcomes
+  );
+
+  return {
+    tradeId: trade.id,
+    status: trade.status,
+    ...(entryPrice !== undefined ? { entryPrice } : {}),
+    ...(side ? { side } : {}),
+    ...(orderId !== undefined ? { orderId } : {}),
+    needsReconciliation,
+    ...(reason !== undefined ? { reason } : {}),
+    ...(error !== undefined ? { error } : {}),
+    ...(accountOutcomes !== undefined ? { accountOutcomes } : {})
+  };
+}
 
 export interface DecisionBundle {
   correlationId: string;
@@ -302,7 +425,8 @@ export async function runProductionAutoEntryCoordinator(
             const now = Date.now();
             const rev = store.getRevision();
 
-            const existingEvents = bIdx !== -1 && state.decisionBundles[bIdx].events ? state.decisionBundles[bIdx].events : (targetBundle.events || []);
+            const existingBundle = bIdx !== -1 ? state.decisionBundles[bIdx] : undefined;
+            const existingEvents = existingBundle?.events ? existingBundle.events : (targetBundle.events || []);
             const newEvents = [...existingEvents];
             const eventDesc = `LIFECYCLE_${trade.status || 'UPDATE'}: ${trade.id}`;
             if (!newEvents.some((e: any) => e.event === eventDesc)) {
@@ -319,58 +443,42 @@ export async function runProductionAutoEntryCoordinator(
               });
             }
 
+            const mergedReconciliationMeta = buildUnifiedReconciliationMetadata(
+              trade,
+              targetBundle.reconciliationMetadata ?? existingBundle?.reconciliationMetadata,
+              now
+            );
+
+            const mergedTradeResult = buildUnifiedTradeResult(
+              trade,
+              targetBundle.tradeResult ?? existingBundle?.tradeResult
+            );
+
             const updatedBundle: DecisionBundle = {
+              ...(existingBundle || {}),
               ...targetBundle,
-              ...(bIdx !== -1 ? state.decisionBundles[bIdx] : {}),
               correlationId: corrId,
-              signalId: trade.signalId || targetBundle.signalId,
-              proposedTradeId: targetBundle.proposedTradeId || trade.id,
+              signalId: trade.signalId || targetBundle.signalId || existingBundle?.signalId,
+              proposedTradeId: targetBundle.proposedTradeId || existingBundle?.proposedTradeId || trade.id,
               finalTradeId: trade.id,
-              entryIntentId: trade.entryIntentId || targetBundle.entryIntentId || correlationContext.entryIntentId,
-              strategyId: trade.strategyId || targetBundle.strategyId,
-              strategyVersion: trade.strategyVersion || targetBundle.strategyVersion,
+              entryIntentId: trade.entryIntentId || targetBundle.entryIntentId || existingBundle?.entryIntentId || correlationContext.entryIntentId,
+              strategyId: trade.strategyId || targetBundle.strategyId || existingBundle?.strategyId,
+              strategyVersion: trade.strategyVersion || targetBundle.strategyVersion || existingBundle?.strategyVersion,
               stateRevision: rev,
               lifecycleStatus: trade.status,
-              hunterEnvelope: targetBundle.hunterEnvelope,
-              bearEnvelope: targetBundle.bearEnvelope,
-              committeeEnvelope: targetBundle.committeeEnvelope,
-              reconciliationMetadata: {
-                attemptCount: trade.reconciliationAttemptCount || 1,
-                intentTimestamp: trade.intentTimestamp || now,
-                source: trade.decisionSource || 'COMMITTEE',
-                needsReconciliation: !!trade.needsReconciliation
-              },
+              hunterEnvelope: targetBundle.hunterEnvelope || existingBundle?.hunterEnvelope,
+              bearEnvelope: targetBundle.bearEnvelope || existingBundle?.bearEnvelope,
+              committeeEnvelope: targetBundle.committeeEnvelope || existingBundle?.committeeEnvelope,
+              reconciliationMetadata: mergedReconciliationMeta,
               tradeIntent: {
                 symbol: trade.symbol,
                 isReal: trade.isReal,
                 amount: trade.amount,
                 status: trade.status
               },
+              ...(mergedTradeResult ? { tradeResult: mergedTradeResult } : {}),
               events: newEvents
             };
-
-            if (trade.status === 'OPEN') {
-              updatedBundle.tradeResult = {
-                tradeId: trade.id,
-                status: 'OPEN',
-                entryPrice: trade.entryPrice,
-                side: trade.side,
-                orderId: trade.exchangeOrderId
-              };
-            } else if (trade.status === 'CANCELLED') {
-              updatedBundle.tradeResult = {
-                tradeId: trade.id,
-                status: 'CANCELLED',
-                reason: trade.closeReason
-              };
-            } else if (trade.status === 'OPEN_UNKNOWN') {
-              updatedBundle.tradeResult = {
-                tradeId: trade.id,
-                status: 'OPEN_UNKNOWN',
-                needsReconciliation: true,
-                reason: trade.closeReason
-              };
-            }
 
             if (bIdx !== -1) {
               state.decisionBundles[bIdx] = updatedBundle;
@@ -450,8 +558,13 @@ export async function runProductionAutoEntryCoordinator(
     getAtomicStoreRevision: customPort?.getAtomicStoreRevision
       ? () => customPort.getAtomicStoreRevision!()
       : (() => store.getRevision()),
+    futuresPort: customPort?.futuresPort,
+    spotPort: customPort?.spotPort,
     executeRealOpenOnExchange: customPort?.executeRealOpenOnExchange
       ? customPort.executeRealOpenOnExchange.bind(customPort)
+      : undefined,
+    executeRealSpotOpenOnExchange: customPort?.executeRealSpotOpenOnExchange
+      ? customPort.executeRealSpotOpenOnExchange.bind(customPort)
       : undefined,
     setRealTradeSlTpOnExchange: customPort?.setRealTradeSlTpOnExchange
       ? customPort.setRealTradeSlTpOnExchange.bind(customPort)
@@ -489,7 +602,7 @@ export async function runProductionAutoEntryCoordinator(
 
   const autoResult = await runCanonicalAutoEntry(autoEntryParams, executionPort);
 
-  // 9. Update in-memory Decision Bundle structure for caller inspection
+  // 9. Synchronize in-memory Decision Bundle structure without overwriting enriched durable lineage
   decisionBundle.tradeIntent = {
     symbol: params.symbol,
     isReal: params.isReal,
@@ -497,15 +610,23 @@ export async function runProductionAutoEntryCoordinator(
     leverage: params.leverage,
     status: autoResult.status
   };
+  decisionBundle.lifecycleStatus = autoResult.status;
 
   if (autoResult.trade) {
     decisionBundle.finalTradeId = autoResult.trade.id;
-    decisionBundle.tradeResult = {
-      tradeId: autoResult.trade.id,
-      status: autoResult.trade.status,
-      entryPrice: autoResult.trade.entryPrice,
-      side: autoResult.trade.side
-    };
+    decisionBundle.reconciliationMetadata = buildUnifiedReconciliationMetadata(
+      autoResult.trade,
+      decisionBundle.reconciliationMetadata,
+      timestamp
+    );
+    const unifiedResult = buildUnifiedTradeResult(
+      autoResult.trade,
+      decisionBundle.tradeResult,
+      autoResult.reason
+    );
+    if (unifiedResult) {
+      decisionBundle.tradeResult = unifiedResult;
+    }
   }
 
   decisionBundle.events?.push({

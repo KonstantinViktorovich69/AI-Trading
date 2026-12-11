@@ -163,7 +163,12 @@ describe('AutoEntryService - Canonical Unified Entry Pipeline', () => {
 
   it('handles exchange rejection safely by marking trade CANCELLED', async () => {
     const port = createMockPort();
-    port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({ success: false, error: 'INSUFFICIENT_MARGIN' });
+    port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({
+      success: false,
+      needsReconciliation: false,
+      reason: 'INSUFFICIENT_MARGIN',
+      error: 'INSUFFICIENT_MARGIN'
+    });
 
     const params: AutoEntryParams = {
       symbol: 'BTCUSDT',
@@ -178,6 +183,7 @@ describe('AutoEntryService - Canonical Unified Entry Pipeline', () => {
     expect(result.executed).toBe(false);
     expect(result.status).toBe('CANCELLED');
     expect(result.trade.status).toBe('CANCELLED');
+    expect(result.trade.needsReconciliation).toBe(false);
     expect(result.trade.closeReason).toBe('INSUFFICIENT_MARGIN');
   });
 
@@ -446,9 +452,133 @@ describe('AutoEntryService - Canonical Unified Entry Pipeline', () => {
       expect(result.executed).toBe(false);
       expect(result.status).toBe('CANCELLED');
       expect(result.trade.status).toBe('CANCELLED');
-      expect(result.trade.needsReconciliation).toBeUndefined();
+      expect(result.trade.needsReconciliation).toBe(false);
       expect(decisionBundle.lifecycleStatus).toBe('CANCELLED');
+      expect(decisionBundle.tradeResult.needsReconciliation).toBe(false);
       expect(port.setRealTradeSlTpOnExchange).not.toHaveBeenCalled();
+    });
+
+    it('P0-1b. Unmarked failure {success:false, error:"ETIMEDOUT: socket hang up"} transitions to OPEN_UNKNOWN (never CANCELLED)', async () => {
+      const port = createMockPort();
+      port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({
+        success: false,
+        error: 'ETIMEDOUT: socket hang up'
+      });
+      const decisionBundle: any = { correlationId: 'corr_p01b_unmarked', events: [] };
+
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          stopLoss: 66000,
+          takeProfit: 62000,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.executed).toBe(false);
+      expect(result.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.needsReconciliation).toBe(true);
+      expect(decisionBundle.lifecycleStatus).toBe('OPEN_UNKNOWN');
+      expect(decisionBundle.tradeResult.status).toBe('OPEN_UNKNOWN');
+      expect(decisionBundle.tradeResult.needsReconciliation).toBe(true);
+      expect(port.setRealTradeSlTpOnExchange).not.toHaveBeenCalled();
+    });
+
+    it('P0-1b. Missing actual fill price even with success=true transitions to OPEN_UNKNOWN with orderId preserved', async () => {
+      const port = createMockPort();
+      port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({
+        success: true,
+        orderId: 'weex-ord-missing-price-1',
+        entryPrice: 0
+      });
+      const decisionBundle: any = { correlationId: 'corr_p01b_noprice', events: [] };
+
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.executed).toBe(false);
+      expect(result.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.exchangeOrderId).toBe('weex-ord-missing-price-1');
+      expect(result.trade.needsReconciliation).toBe(true);
+      expect(decisionBundle.tradeResult.orderId).toBe('weex-ord-missing-price-1');
+      expect(decisionBundle.tradeResult.needsReconciliation).toBe(true);
+    });
+
+    it('P0-1b. Sanitizes and persists accountOutcomes across pendingTrade, tradeResult, and reconciliationMetadata without sensitive fields', async () => {
+      const port = createMockPort();
+      port.executeRealOpenOnExchange = vi.fn().mockResolvedValue({
+        success: false,
+        orderId: 'acc1-ord-10',
+        needsReconciliation: true,
+        reason: 'ORDER_OUTCOME_UNKNOWN',
+        error: 'Mixed account execution',
+        accountOutcomes: [
+          {
+            accountName: 'Main',
+            exchange: 'weex',
+            success: true,
+            orderId: 'acc1-ord-10',
+            entryPrice: 65010,
+            needsReconciliation: false,
+            apiKey: 'LEAK_API_KEY',
+            apiSecret: 'LEAK_SECRET',
+            password: 'LEAK_PASSWORD',
+            config: { nested: 'LEAK_CFG' },
+            client: { raw: 'LEAK_CLIENT' },
+            data: { info: 'RAW_PAYLOAD' }
+          } as any,
+          {
+            accountName: 'Copy1',
+            exchange: 'weex',
+            success: false,
+            needsReconciliation: true,
+            reason: 'ORDER_OUTCOME_UNKNOWN',
+            error: { message: 'ETIMEDOUT copy', headers: { Authorization: 'Bearer SECRET' } } as any
+          }
+        ]
+      });
+      const decisionBundle: any = { correlationId: 'corr_p01b_multi_sanitized', events: [] };
+
+      const result = await runCanonicalAutoEntry(
+        {
+          symbol: 'BTCUSDT',
+          isReal: true,
+          marketInput: baseShortInput,
+          calculatedAmount: 100,
+          leverage: 5,
+          decisionBundle
+        },
+        port
+      );
+
+      expect(result.status).toBe('OPEN_UNKNOWN');
+      expect(result.trade.accountOutcomes).toHaveLength(2);
+      expect(decisionBundle.tradeResult.accountOutcomes).toHaveLength(2);
+      expect(decisionBundle.reconciliationMetadata.accountOutcomes).toHaveLength(2);
+
+      const serialized = JSON.stringify({ trade: result.trade, decisionBundle });
+      expect(serialized).not.toContain('LEAK_API_KEY');
+      expect(serialized).not.toContain('LEAK_SECRET');
+      expect(serialized).not.toContain('LEAK_PASSWORD');
+      expect(serialized).not.toContain('LEAK_CFG');
+      expect(serialized).not.toContain('LEAK_CLIENT');
+      expect(serialized).not.toContain('RAW_PAYLOAD');
+      expect(serialized).not.toContain('Bearer SECRET');
     });
 
     it('17. Virtual SPOT and FUTURES OPEN continue working without requiring exchange orderId', async () => {

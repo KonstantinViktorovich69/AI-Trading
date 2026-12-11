@@ -4,7 +4,9 @@ import {
   getCcxtClient,
   resetCcxtClientPool,
   getCcxtClientConstructionCount,
-  executeWithRetry
+  executeWithRetry,
+  extractActualFillPrice,
+  submitEntryOrderSafely
 } from '../../server/services/realTradeEngine.ts';
 
 describe('RealTradeEngine Service', () => {
@@ -164,4 +166,42 @@ describe('RealTradeEngine Service', () => {
       expect(onDenied).toHaveBeenCalledWith('SOL', expect.stringContaining('-1058'));
     });
   });
+
+  describe('P0-1b extractActualFillPrice & submitEntryOrderSafely', () => {
+    it('accepts valid average or cost/filled and NEVER falls back to order.price', () => {
+      expect(extractActualFillPrice({ id: '1', status: 'closed', average: 101.5, price: 100 })).toBe(101.5);
+      expect(extractActualFillPrice({ id: '2', status: 'closed', filled: 2, cost: 205, price: 100 })).toBeCloseTo(102.5, 6);
+      expect(extractActualFillPrice({ id: '3', status: 'closed', price: 100, filled: 2 })).toBeUndefined();
+      // Even if a legacy caller passes an options object via any, order.price must never be accepted
+      expect((extractActualFillPrice as any)({ id: '4', status: 'closed', price: 100, filled: 2 }, { allowOrderPriceFallbackForClosedLimit: true })).toBeUndefined();
+    });
+
+    it('calls createOrder once on timeout (needsReconciliation=true) and classifies -1054 as proven pre-order reject (needsReconciliation=false)', async () => {
+      const deps = {
+        isRealTradingAllowed: () => true,
+        getGlobalSettings: () => ({}),
+        formatFuturesSymbol: (s: string) => s,
+        enrichExchangeError: (e: any) => e?.message || String(e)
+      };
+
+      const timeoutCreate = vi.fn().mockRejectedValue(new Error('ETIMEDOUT: socket hang up'));
+      const timeoutRes = await submitEntryOrderSafely(timeoutCreate, 'createOrder BTC/USDT', deps);
+      expect(timeoutCreate).toHaveBeenCalledTimes(1);
+      expect(timeoutRes.status).toBe('failed');
+      if (timeoutRes.status === 'failed') {
+        expect(timeoutRes.needsReconciliation).toBe(true);
+        expect(timeoutRes.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+      }
+
+      const marginCreate = vi.fn().mockRejectedValue(new Error('weex -1054 margin available amount not enough'));
+      const marginRes = await submitEntryOrderSafely(marginCreate, 'createOrder BTC/USDT', deps);
+      expect(marginCreate).toHaveBeenCalledTimes(1);
+      expect(marginRes.status).toBe('failed');
+      if (marginRes.status === 'failed') {
+        expect(marginRes.needsReconciliation).toBe(false);
+        expect(marginRes.reason).toBe('INSUFFICIENT_MARGIN');
+      }
+    });
+  });
 });
+

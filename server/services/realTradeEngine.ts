@@ -135,10 +135,7 @@ export function normalizeOrderId(rawId: unknown): string | undefined {
   return undefined;
 }
 
-export function extractActualFillPrice(
-  order: any,
-  opts: { allowOrderPriceFallbackForClosedLimit?: boolean } = {}
-): number | undefined {
+export function extractActualFillPrice(order: any): number | undefined {
   if (!order || typeof order !== 'object') return undefined;
 
   const avg = Number(order.average);
@@ -155,15 +152,24 @@ export function extractActualFillPrice(
     }
   }
 
-  const status = String(order.status || '').toLowerCase().trim();
-  if (opts.allowOrderPriceFallbackForClosedLimit === true && (status === 'closed' || status === 'filled')) {
-    const orderPrice = Number(order.price);
-    if (Number.isFinite(orderPrice) && orderPrice > 0) {
-      return orderPrice;
-    }
-  }
-
   return undefined;
+}
+
+function sanitizeOutcomeErrorText(err: unknown): string | undefined {
+  if (err === undefined || err === null) return undefined;
+  let msg: string;
+  if (typeof err === 'string') {
+    msg = err;
+  } else if (err instanceof Error) {
+    msg = err.message || err.name;
+  } else if (typeof err === 'object') {
+    const candidate = (err as any).message ?? (err as any).error ?? (err as any).reason;
+    msg = typeof candidate === 'string' ? candidate : '[error object]';
+  } else {
+    msg = String(err);
+  }
+  const trimmed = msg.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 500) : undefined;
 }
 
 function isWeexSyntheticSuccessMessage(errMsg: string): boolean {
@@ -590,7 +596,7 @@ function evaluateMarketOrderState(order: any): MarketOrderEvalResult {
   const isNonPositiveFilled = hasFilledField && Number.isFinite(filledNum) && filledNum! <= 0;
 
   if ((status === 'closed' || status === 'filled') && !isNonPositiveFilled) {
-    const entryPrice = extractActualFillPrice(order, { allowOrderPriceFallbackForClosedLimit: false });
+    const entryPrice = extractActualFillPrice(order);
     if (entryPrice !== undefined) {
       return { state: 'confirmed', orderId, entryPrice, order };
     }
@@ -670,7 +676,13 @@ export async function executeSingleAccountOpen(
   try {
     const client = getCcxtClient(config, isRealAllowed);
     if (!client) {
-      return { accountName: config.name, success: false, needsReconciliation: false, error: 'Не удалось инициализировать CCXT клиент' };
+      return {
+        accountName: config.name,
+        success: false,
+        needsReconciliation: false,
+        reason: 'CCXT_CLIENT_UNAVAILABLE',
+        error: 'Не удалось инициализировать CCXT клиент'
+      };
     }
 
     const formattedSymbol = deps?.formatFuturesSymbol ? deps.formatFuturesSymbol(symbol, config.exchange) : symbol;
@@ -678,7 +690,13 @@ export async function executeSingleAccountOpen(
     const base = upperSym.split(/[\/:-]/)[0];
     if (config.exchange === 'weex' && deps) {
       if ((deps.isWeexApiSupported && !deps.isWeexApiSupported(symbol)) || deps.autopilotFailedSymbols?.has(base)) {
-        return { accountName: config.name, success: false, needsReconciliation: false, error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.` };
+        return {
+          accountName: config.name,
+          success: false,
+          needsReconciliation: false,
+          reason: 'UNSUPPORTED_WEEX_SYMBOL',
+          error: `Пара ${symbol} не поддерживается для API-торговли на бирже WEEX.`
+        };
       }
     }
 
@@ -741,9 +759,16 @@ export async function executeSingleAccountOpen(
       `fetchTicker for ${formattedSymbol}`,
       effectiveDeps
     );
-    const price = ticker.last || 1;
-    if (!isFinite(price) || isNaN(price) || price <= 0) {
-      return { accountName: config.name, success: false, needsReconciliation: false, error: 'Некорректная рыночная цена (NaN или <= 0)' };
+    const rawLast = ticker?.last;
+    const price = rawLast === null || rawLast === undefined || rawLast === '' ? NaN : Number(rawLast);
+    if (!Number.isFinite(price) || price <= 0) {
+      return {
+        accountName: config.name,
+        success: false,
+        needsReconciliation: false,
+        reason: 'INVALID_MARKET_PRICE',
+        error: 'Некорректная рыночная цена (NaN или <= 0)'
+      };
     }
     let contracts = (amount * (leverage || 1)) / price;
     if (config.exchange !== 'weex' && market.contractSize) {
@@ -764,7 +789,13 @@ export async function executeSingleAccountOpen(
     }
 
     if (!isFinite(contracts) || isNaN(contracts) || contracts <= 0) {
-      return { accountName: config.name, success: false, needsReconciliation: false, error: 'Некорректный объем позиции (NaN или <= 0)' };
+      return {
+        accountName: config.name,
+        success: false,
+        needsReconciliation: false,
+        reason: 'INVALID_ORDER_AMOUNT',
+        error: 'Некорректный объем позиции (NaN или <= 0)'
+      };
     }
 
     const isWeexExchange = String(config.exchange || '').toLowerCase() === 'weex';
@@ -915,7 +946,9 @@ export async function executeSingleAccountOpen(
       error: `${ORDER_OUTCOME_UNKNOWN}: Unable to confirm fill state for order ${orderId}`
     };
   } catch (err: any) {
-    const errorMsg = deps?.enrichExchangeError ? deps.enrichExchangeError(err) : (err.message || String(err));
+    const errorMsg = sanitizeOutcomeErrorText(
+      deps?.enrichExchangeError ? deps.enrichExchangeError(err) : (err?.message || String(err))
+    ) || 'PRE_ORDER_EXCHANGE_ERROR';
     const thrownOrderId = normalizeOrderId(err?.orderId ?? err?.order?.id) || knownOrderId;
     if (orderSubmissionStarted) {
       return {
@@ -927,11 +960,13 @@ export async function executeSingleAccountOpen(
         error: `${ORDER_OUTCOME_UNKNOWN}: ${errorMsg}`
       };
     }
+    const preOrderClass = classifyOrderSubmissionError(err);
     return {
       accountName: config.name,
       success: false,
       orderId: thrownOrderId,
       needsReconciliation: false,
+      reason: preOrderClass.definitePreOrderReject && preOrderClass.reason ? preOrderClass.reason : 'PRE_ORDER_EXCHANGE_ERROR',
       error: errorMsg
     };
   }
@@ -960,13 +995,23 @@ export async function executeRealOpenOnExchange(
     }
 
     if (deps && !deps.isRealTradingAllowed()) {
-      return { success: false, needsReconciliation: false, error: 'Реальная торговля заблокирована системным флагом ENABLE_REAL_TRADING=false' };
+      return {
+        success: false,
+        needsReconciliation: false,
+        reason: 'REAL_TRADING_DISABLED',
+        error: 'Реальная торговля заблокирована системным флагом ENABLE_REAL_TRADING=false'
+      };
     }
 
     const settings = deps ? deps.getGlobalSettings() : {};
     const activeAccounts = getAllConfiguredExchangeAccounts(settings);
     if (activeAccounts.length === 0) {
-      return { success: false, needsReconciliation: false, error: 'API биржи не настроено' };
+      return {
+        success: false,
+        needsReconciliation: false,
+        reason: 'EXCHANGE_API_NOT_CONFIGURED',
+        error: 'API биржи не настроено'
+      };
     }
 
     const results = await Promise.allSettled(
@@ -981,23 +1026,25 @@ export async function executeRealOpenOnExchange(
         const validPrice = typeof val.entryPrice === 'number' && Number.isFinite(val.entryPrice) && val.entryPrice > 0
           ? val.entryPrice
           : undefined;
+        const safeErr = sanitizeOutcomeErrorText(val.error);
         return {
           accountName: val.accountName || acc.name,
           exchange: acc.exchange,
           success: Boolean(val.success),
-          orderId: oid,
-          entryPrice: validPrice,
-          needsReconciliation: val.needsReconciliation,
-          reason: val.reason,
-          error: val.error
+          ...(oid !== undefined ? { orderId: oid } : {}),
+          ...(validPrice !== undefined ? { entryPrice: validPrice } : {}),
+          ...(typeof val.needsReconciliation === 'boolean' ? { needsReconciliation: val.needsReconciliation } : {}),
+          ...(val.reason ? { reason: val.reason } : {}),
+          ...(safeErr ? { error: safeErr } : {})
         };
       }
-      const rejMsg = (r.reason as any)?.message || String(r.reason);
+      const rejMsg = sanitizeOutcomeErrorText(r.reason) || 'REJECTED_PROMISE_UNKNOWN';
+      const rejOrderId = normalizeOrderId((r.reason as any)?.orderId ?? (r.reason as any)?.order?.id);
       return {
         accountName: acc.name,
         exchange: acc.exchange,
         success: false,
-        orderId: normalizeOrderId((r.reason as any)?.orderId ?? (r.reason as any)?.order?.id),
+        ...(rejOrderId !== undefined ? { orderId: rejOrderId } : {}),
         needsReconciliation: true,
         reason: ORDER_OUTCOME_UNKNOWN,
         error: rejMsg
@@ -1435,13 +1482,89 @@ export async function executeLimitOrderWithTimeout(
     }
     knownOrderId = orderId;
 
+    const confirmClosedLimitViaFetchOrder = async (currentOrder: any): Promise<LimitOrderOutcome> => {
+      if (!client || typeof client.fetchOrder !== 'function') {
+        return attachOteMeta(
+          {
+            status: 'error',
+            error: `${ORDER_OUTCOME_UNKNOWN}: Closed limit order ${orderId} missing actual fill price (average or cost/filled)`
+          },
+          { orderId, needsReconciliation: true, reason: ORDER_OUTCOME_UNKNOWN }
+        );
+      }
+
+      const maxChecks = 2;
+      for (let check = 0; check < maxChecks; check++) {
+        if (check > 0) {
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        let fetched: any;
+        try {
+          fetched = await client.fetchOrder(orderId, formattedSymbol);
+        } catch (fetchErr: any) {
+          return attachOteMeta(
+            {
+              status: 'error',
+              error: `${ORDER_OUTCOME_UNKNOWN}: fetchOrder failed confirming limit order ${orderId}: ${sanitizeOutcomeErrorText(fetchErr) || 'fetchOrder error'}`
+            },
+            { orderId, needsReconciliation: true, reason: ORDER_OUTCOME_UNKNOWN }
+          );
+        }
+
+        if (!fetched || typeof fetched !== 'object') continue;
+        const fStatus = String(fetched.status || '').toLowerCase().trim();
+        const fHasFilled = fetched.filled !== undefined && fetched.filled !== null;
+        const fFilledNum = fHasFilled ? Number(fetched.filled) : undefined;
+        const fIsZeroFilled = fHasFilled && Number.isFinite(fFilledNum) && fFilledNum! === 0;
+        const fIsNonPosFilled = fHasFilled && Number.isFinite(fFilledNum) && fFilledNum! <= 0;
+
+        if ((fStatus === 'closed' || fStatus === 'filled') && !fIsNonPosFilled) {
+          const actualPrice = extractActualFillPrice(fetched);
+          if (actualPrice !== undefined) {
+            return attachOteMeta(
+              {
+                status: 'filled',
+                order: fetched,
+                entryPrice: actualPrice
+              },
+              { orderId, needsReconciliation: false }
+            );
+          }
+          continue;
+        }
+
+        if (fStatus === 'canceled' || fStatus === 'cancelled' || fStatus === 'rejected' || fStatus === 'expired') {
+          const needsReconciliation = !fIsZeroFilled;
+          return attachOteMeta(
+            {
+              status: 'error',
+              error: `Order ${orderId} was ${fetched.status} externally`
+            },
+            {
+              orderId,
+              needsReconciliation,
+              reason: needsReconciliation ? ORDER_OUTCOME_UNKNOWN : `ORDER_${fStatus.toUpperCase()}`
+            }
+          );
+        }
+      }
+
+      return attachOteMeta(
+        {
+          status: 'error',
+          error: `${ORDER_OUTCOME_UNKNOWN}: Closed limit order ${orderId} missing actual fill price (average or cost/filled)`
+        },
+        { orderId, needsReconciliation: true, reason: ORDER_OUTCOME_UNKNOWN }
+      );
+    };
+
     const initialStatus = String(order?.status || '').toLowerCase().trim();
     const initialHasFilled = order?.filled !== undefined && order?.filled !== null;
     const initialFilledNum = initialHasFilled ? Number(order.filled) : undefined;
     const initialIsNonPositiveFilled = initialHasFilled && Number.isFinite(initialFilledNum) && initialFilledNum! <= 0;
 
     if ((initialStatus === 'closed' || initialStatus === 'filled') && !initialIsNonPositiveFilled) {
-      const fillPrice = extractActualFillPrice(order, { allowOrderPriceFallbackForClosedLimit: true });
+      const fillPrice = extractActualFillPrice(order);
       if (fillPrice !== undefined) {
         return attachOteMeta(
           {
@@ -1452,6 +1575,7 @@ export async function executeLimitOrderWithTimeout(
           { orderId, needsReconciliation: false }
         );
       }
+      return await confirmClosedLimitViaFetchOrder(order);
     }
 
     const startedAtMs = Date.now();
@@ -1480,7 +1604,7 @@ export async function executeLimitOrderWithTimeout(
       const polledIsNonPositiveFilled = polledHasFilled && Number.isFinite(polledFilledNum) && polledFilledNum! <= 0;
 
       if ((polledStatus === 'closed' || polledStatus === 'filled') && !polledIsNonPositiveFilled) {
-        const fillPrice = extractActualFillPrice(fetchedOrder, { allowOrderPriceFallbackForClosedLimit: true });
+        const fillPrice = extractActualFillPrice(fetchedOrder);
         if (fillPrice !== undefined) {
           return attachOteMeta(
             {
@@ -1491,6 +1615,7 @@ export async function executeLimitOrderWithTimeout(
             { orderId, needsReconciliation: false }
           );
         }
+        return await confirmClosedLimitViaFetchOrder(fetchedOrder);
       }
 
       if (polledStatus === 'canceled' || polledStatus === 'cancelled' || polledStatus === 'rejected' || polledStatus === 'expired') {
@@ -1540,7 +1665,7 @@ export async function executeLimitOrderWithTimeout(
       const finalIsNonPositiveFilled = finalHasFilled && Number.isFinite(finalFilledNum) && finalFilledNum! <= 0;
 
       if ((finalStatus === 'closed' || finalStatus === 'filled') && !finalIsNonPositiveFilled) {
-        const lateFillPrice = extractActualFillPrice(finalOrder, { allowOrderPriceFallbackForClosedLimit: true });
+        const lateFillPrice = extractActualFillPrice(finalOrder);
         if (lateFillPrice !== undefined) {
           return attachOteMeta(
             {

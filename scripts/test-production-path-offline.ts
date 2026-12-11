@@ -43,13 +43,18 @@ export class MockProductionPort implements AutoEntryExecutionPort {
     this.store = store;
   }
 
-  async executeRealOpenOnExchange(symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number): Promise<{ success: boolean; entryPrice?: number; orderId?: string; error?: string }> {
+  async executeRealOpenOnExchange(symbol: string, side: 'LONG' | 'SHORT', amount: number, leverage: number): Promise<{ success: boolean; entryPrice?: number; orderId?: string; needsReconciliation?: boolean; reason?: string; error?: string }> {
     this.calls.push({ method: 'executeRealOpenOnExchange', symbol, side, amount, leverage, timestamp: Date.now() });
     if (this.failRealOpenWithException) {
       throw new Error('EXCHANGE_TIMEOUT_OR_NETWORK_ERROR');
     }
     if (this.failRealOpen) {
-      return { success: false, error: 'INSUFFICIENT_EXCHANGE_MARGIN' };
+      return {
+        success: false,
+        needsReconciliation: false,
+        reason: 'INSUFFICIENT_EXCHANGE_MARGIN',
+        error: 'INSUFFICIENT_EXCHANGE_MARGIN'
+      };
     }
     return { success: true, entryPrice: 100.0, orderId: `ex_ord_${Date.now()}` };
   }

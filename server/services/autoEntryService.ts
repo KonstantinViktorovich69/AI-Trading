@@ -3,8 +3,64 @@ import { type DecisionCorrelationContext } from './agentEngine.ts';
 import { type TradeAuditFields } from './tradeSchema.ts';
 import { type TradeIntent, type TradeSide, type TradeAction, type MarketType, type TradingMarketMode, type AllowedTradingDirections } from '../types/tradeIntent.ts';
 import { type FuturesExecutionPort, type SpotExecutionPort, type ApprovedExecutionIntent } from '../types/executionPorts.ts';
+import { ORDER_OUTCOME_UNKNOWN, type AccountOpenOutcome } from './realTradeEngine.ts';
 import { EXIT_LOGIC_VERSION } from './exitPolicy.ts';
 import { incFunnel } from './funnelCounters.ts';
+
+export function normalizeExchangeOrderId(rawId: unknown): string | undefined {
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (typeof rawId === 'number' && Number.isFinite(rawId) && rawId > 0) {
+    return String(rawId);
+  }
+  return undefined;
+}
+
+export function sanitizeSafeErrorText(err: unknown): string | undefined {
+  if (err === undefined || err === null) return undefined;
+  let str: string;
+  if (typeof err === 'string') {
+    str = err;
+  } else if (err instanceof Error) {
+    str = err.message || err.name;
+  } else if (typeof err === 'object') {
+    const candidate = (err as any).message ?? (err as any).error ?? (err as any).reason;
+    str = typeof candidate === 'string' ? candidate : '[non-string error object]';
+  } else {
+    str = String(err);
+  }
+  const trimmed = str.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 500) : undefined;
+}
+
+export function sanitizeAccountOutcomes(rawOutcomes: unknown): AccountOpenOutcome[] | undefined {
+  if (!Array.isArray(rawOutcomes) || rawOutcomes.length === 0) return undefined;
+  const cleaned = rawOutcomes
+    .filter((o): o is Record<string, any> => Boolean(o && typeof o === 'object'))
+    .map((o) => {
+      const orderId = normalizeExchangeOrderId(o.orderId);
+      const entryPrice =
+        typeof o.entryPrice === 'number' && Number.isFinite(o.entryPrice) && o.entryPrice > 0
+          ? o.entryPrice
+          : undefined;
+      const reason = typeof o.reason === 'string' && o.reason.trim().length > 0 ? o.reason.trim() : undefined;
+      const error = sanitizeSafeErrorText(o.error);
+      const outcome: AccountOpenOutcome = {
+        ...(typeof o.accountName === 'string' && o.accountName.trim() ? { accountName: o.accountName.trim() } : {}),
+        ...(typeof o.exchange === 'string' && o.exchange.trim() ? { exchange: o.exchange.trim() } : {}),
+        success: Boolean(o.success),
+        ...(orderId !== undefined ? { orderId } : {}),
+        ...(entryPrice !== undefined ? { entryPrice } : {}),
+        ...(typeof o.needsReconciliation === 'boolean' ? { needsReconciliation: o.needsReconciliation } : {}),
+        ...(reason !== undefined ? { reason } : {}),
+        ...(error !== undefined ? { error } : {})
+      };
+      return outcome;
+    });
+  return cleaned.length > 0 ? cleaned : undefined;
+}
 
 export interface AutoEntryExecutionPort {
   futuresPort?: FuturesExecutionPort;
@@ -312,12 +368,24 @@ export async function runCanonicalAutoEntry(
     if (resolvedMarketType === 'SPOT') {
       if (!port.spotPort && !port.executeRealSpotOpenOnExchange) {
         pendingTrade.status = 'CANCELLED';
+        pendingTrade.needsReconciliation = false;
         pendingTrade.closeReason = 'SPOT_REAL_EXECUTION_NOT_CONFIGURED';
+        pendingTrade.reconciliationMetadata = {
+          attemptCount: 1,
+          intentTimestamp: now,
+          source: 'COMMITTEE',
+          needsReconciliation: false,
+          reason: 'SPOT_REAL_EXECUTION_NOT_CONFIGURED'
+        };
         if (params.decisionBundle) {
           params.decisionBundle.lifecycleStatus = 'CANCELLED';
+          params.decisionBundle.finalTradeId = proposedTradeId;
+          params.decisionBundle.reconciliationMetadata = { ...pendingTrade.reconciliationMetadata };
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'CANCELLED',
+            side: 'LONG',
+            needsReconciliation: false,
             reason: 'SPOT_REAL_EXECUTION_NOT_CONFIGURED'
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
@@ -341,12 +409,24 @@ export async function runCanonicalAutoEntry(
       // FUTURES Real Trading Check
       if (!port.futuresPort && !port.executeRealOpenOnExchange) {
         pendingTrade.status = 'CANCELLED';
+        pendingTrade.needsReconciliation = false;
         pendingTrade.closeReason = 'NO_EXECUTION_PORT';
+        pendingTrade.reconciliationMetadata = {
+          attemptCount: 1,
+          intentTimestamp: now,
+          source: 'COMMITTEE',
+          needsReconciliation: false,
+          reason: 'NO_EXECUTION_PORT'
+        };
         if (params.decisionBundle) {
           params.decisionBundle.lifecycleStatus = 'CANCELLED';
+          params.decisionBundle.finalTradeId = proposedTradeId;
+          params.decisionBundle.reconciliationMetadata = { ...pendingTrade.reconciliationMetadata };
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'CANCELLED',
+            side: canonicalSide,
+            needsReconciliation: false,
             reason: 'NO_EXECUTION_PORT'
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
@@ -368,17 +448,6 @@ export async function runCanonicalAutoEntry(
       }
     }
 
-    const normalizeExchangeOrderId = (rawId: unknown): string | undefined => {
-      if (typeof rawId === 'string') {
-        const trimmed = rawId.trim();
-        return trimmed.length > 0 ? trimmed : undefined;
-      }
-      if (typeof rawId === 'number' && Number.isFinite(rawId) && rawId > 0) {
-        return String(rawId);
-      }
-      return undefined;
-    };
-
     try {
       let resOpen: {
         success: boolean;
@@ -388,6 +457,7 @@ export async function runCanonicalAutoEntry(
         reason?: string;
         error?: string;
         data?: any;
+        accountOutcomes?: AccountOpenOutcome[];
       };
 
       if (resolvedMarketType === 'SPOT') {
@@ -484,18 +554,46 @@ export async function runCanonicalAutoEntry(
         typeof resOpen?.entryPrice === 'number' &&
         Number.isFinite(resOpen.entryPrice) &&
         resOpen.entryPrice > 0;
-      const isUnknownOutcome =
-        !resOpen ||
-        resOpen.needsReconciliation === true ||
-        resOpen.reason === 'ORDER_OUTCOME_UNKNOWN' ||
-        (resOpen.success === true && (!normalizedOrderId || !hasValidFillPrice));
+      const sanitizedAccountOutcomes = sanitizeAccountOutcomes(resOpen?.accountOutcomes);
+      const hasAnyUnknownAccount = Boolean(
+        sanitizedAccountOutcomes?.some(
+          (o) =>
+            o.needsReconciliation === true ||
+            o.reason === ORDER_OUTCOME_UNKNOWN ||
+            (!o.success && o.needsReconciliation !== false) ||
+            (o.success && (!o.orderId || !(typeof o.entryPrice === 'number' && Number.isFinite(o.entryPrice) && o.entryPrice > 0)))
+        )
+      );
 
-      // (A) Fail-closed OPEN_UNKNOWN MUST run before generic rejection/OPEN classification
-      if (isUnknownOutcome) {
+      // Unified A/B/C fail-closed classification:
+      // A) OPEN strictly requires success=true, valid orderId, valid positive fill price, needsReconciliation !== true, and zero unknown accounts
+      const isConfirmedOpen =
+        Boolean(resOpen) &&
+        resOpen.success === true &&
+        Boolean(normalizedOrderId) &&
+        hasValidFillPrice &&
+        resOpen.needsReconciliation !== true &&
+        resOpen.reason !== ORDER_OUTCOME_UNKNOWN &&
+        !hasAnyUnknownAccount;
+
+      // C) CANCELLED strictly requires success=false AND explicit needsReconciliation === false (proven pre-order / zero-fill non-execution)
+      const isProvenNonExecution =
+        Boolean(resOpen) &&
+        resOpen.success === false &&
+        resOpen.needsReconciliation === false &&
+        resOpen.reason !== ORDER_OUTCOME_UNKNOWN &&
+        !hasAnyUnknownAccount;
+
+      // B) Everything else is OPEN_UNKNOWN (fail-closed)
+      if (!isConfirmedOpen && !isProvenNonExecution) {
         const unkTime = Date.now();
+        const safeErrText = sanitizeSafeErrorText(resOpen?.error);
+        const safeReasonText = typeof resOpen?.reason === 'string' && resOpen.reason.trim().length > 0
+          ? resOpen.reason.trim()
+          : undefined;
         const reasonMsg = resOpen?.success === true
-          ? `ORDER_OUTCOME_UNKNOWN: ${!normalizedOrderId ? 'missing confirmed exchange orderId' : 'missing confirmed positive fill price'}`
-          : (resOpen?.error || resOpen?.reason || 'ORDER_OUTCOME_UNKNOWN');
+          ? `${ORDER_OUTCOME_UNKNOWN}: ${!normalizedOrderId ? 'missing confirmed exchange orderId' : !hasValidFillPrice ? 'missing confirmed positive fill price' : 'unconfirmed account execution outcome'}`
+          : (safeErrText || safeReasonText || ORDER_OUTCOME_UNKNOWN);
 
         pendingTrade.status = 'OPEN_UNKNOWN';
         pendingTrade.needsReconciliation = true;
@@ -503,32 +601,34 @@ export async function runCanonicalAutoEntry(
         if (normalizedOrderId) {
           pendingTrade.exchangeOrderId = normalizedOrderId;
         }
+        if (sanitizedAccountOutcomes) {
+          pendingTrade.accountOutcomes = sanitizedAccountOutcomes;
+        }
         pendingTrade.reconciliationMetadata = {
           attemptCount: 1,
           intentTimestamp: now,
           source: 'COMMITTEE',
           needsReconciliation: true,
           ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
-          error: reasonMsg
+          reason: safeReasonText || ORDER_OUTCOME_UNKNOWN,
+          error: reasonMsg,
+          ...(sanitizedAccountOutcomes ? { accountOutcomes: sanitizedAccountOutcomes } : {})
         };
 
         if (params.decisionBundle) {
           params.decisionBundle.lifecycleStatus = 'OPEN_UNKNOWN';
           params.decisionBundle.finalTradeId = proposedTradeId;
-          params.decisionBundle.reconciliationMetadata = {
-            attemptCount: 1,
-            intentTimestamp: now,
-            source: 'COMMITTEE',
-            needsReconciliation: true,
-            ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
-            error: reasonMsg
-          };
+          params.decisionBundle.reconciliationMetadata = { ...pendingTrade.reconciliationMetadata };
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'OPEN_UNKNOWN',
-            needsReconciliation: true,
+            ...(hasValidFillPrice ? { entryPrice: resOpen.entryPrice } : {}),
+            side: canonicalSide,
             ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
-            reason: reasonMsg
+            needsReconciliation: true,
+            reason: reasonMsg,
+            error: reasonMsg,
+            ...(sanitizedAccountOutcomes ? { accountOutcomes: sanitizedAccountOutcomes } : {})
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
           params.decisionBundle.events.push({
@@ -554,25 +654,40 @@ export async function runCanonicalAutoEntry(
         };
       }
 
-      // (B) Confirmed OPEN requires success === true, valid non-empty orderId, and valid positive fill price
-      if (resOpen.success && normalizedOrderId && hasValidFillPrice) {
+      // (A) Confirmed OPEN
+      if (isConfirmedOpen && normalizedOrderId && hasValidFillPrice) {
         const fillPrice = resOpen.entryPrice as number;
         const fillTime = Date.now();
         pendingTrade.status = 'OPEN';
+        pendingTrade.needsReconciliation = false;
         pendingTrade.entryPrice = fillPrice;
         pendingTrade.openTime = fillTime;
         pendingTrade.exchangeOrderId = normalizedOrderId;
+        if (sanitizedAccountOutcomes) {
+          pendingTrade.accountOutcomes = sanitizedAccountOutcomes;
+        }
+        pendingTrade.reconciliationMetadata = {
+          attemptCount: 1,
+          intentTimestamp: now,
+          source: 'COMMITTEE',
+          needsReconciliation: false,
+          orderId: normalizedOrderId,
+          ...(sanitizedAccountOutcomes ? { accountOutcomes: sanitizedAccountOutcomes } : {})
+        };
         pendingTrade.history.push({ time: fillTime, type: 'OPEN', price: fillPrice, amount: params.calculatedAmount });
 
         if (params.decisionBundle) {
           params.decisionBundle.lifecycleStatus = 'OPEN';
           params.decisionBundle.finalTradeId = proposedTradeId;
+          params.decisionBundle.reconciliationMetadata = { ...pendingTrade.reconciliationMetadata };
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'OPEN',
             entryPrice: fillPrice,
             side: canonicalSide,
-            orderId: normalizedOrderId
+            orderId: normalizedOrderId,
+            needsReconciliation: false,
+            ...(sanitizedAccountOutcomes ? { accountOutcomes: sanitizedAccountOutcomes } : {})
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
           params.decisionBundle.events.push({
@@ -656,24 +771,45 @@ export async function runCanonicalAutoEntry(
           correlationContext
         };
       } else {
-        // (C) Definite pre-fill reject / proven zero-fill cancellation
-        const resReason = resOpen?.reason;
-        const errMsg = resOpen?.error || 'Exchange order rejected';
+        // (C) Definite pre-fill reject / proven zero-fill cancellation (needsReconciliation === false)
+        const resReason = typeof resOpen?.reason === 'string' && resOpen.reason.trim().length > 0
+          ? resOpen.reason.trim()
+          : undefined;
+        const errMsg = sanitizeSafeErrorText(resOpen?.error) || resReason || 'Exchange order rejected';
         const cancelTime = Date.now();
         pendingTrade.status = 'CANCELLED';
+        pendingTrade.needsReconciliation = false;
         pendingTrade.closeReason = errMsg;
         if (normalizedOrderId) {
           pendingTrade.exchangeOrderId = normalizedOrderId;
         }
+        if (sanitizedAccountOutcomes) {
+          pendingTrade.accountOutcomes = sanitizedAccountOutcomes;
+        }
+        pendingTrade.reconciliationMetadata = {
+          attemptCount: 1,
+          intentTimestamp: now,
+          source: 'COMMITTEE',
+          needsReconciliation: false,
+          ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
+          ...(resReason ? { reason: resReason } : {}),
+          error: errMsg,
+          ...(sanitizedAccountOutcomes ? { accountOutcomes: sanitizedAccountOutcomes } : {})
+        };
 
         if (params.decisionBundle) {
           params.decisionBundle.lifecycleStatus = 'CANCELLED';
           params.decisionBundle.finalTradeId = proposedTradeId;
+          params.decisionBundle.reconciliationMetadata = { ...pendingTrade.reconciliationMetadata };
           params.decisionBundle.tradeResult = {
             tradeId: proposedTradeId,
             status: 'CANCELLED',
+            side: canonicalSide,
             ...(normalizedOrderId ? { orderId: normalizedOrderId } : {}),
-            reason: resReason || errMsg
+            needsReconciliation: false,
+            reason: resReason || errMsg,
+            error: errMsg,
+            ...(sanitizedAccountOutcomes ? { accountOutcomes: sanitizedAccountOutcomes } : {})
           };
           params.decisionBundle.events = params.decisionBundle.events || [];
           params.decisionBundle.events.push({
@@ -701,7 +837,8 @@ export async function runCanonicalAutoEntry(
     } catch (err: any) {
       // (D) Unknown outcome (e.g. network timeout / socket hang up during live order creation)
       const errTime = Date.now();
-      const reasonMsg = `NETWORK_EXCEPTION: ${err?.message || err}`;
+      const safeErr = sanitizeSafeErrorText(err) || 'Unknown network error';
+      const reasonMsg = `NETWORK_EXCEPTION: ${safeErr}`;
       const thrownOrderId = normalizeExchangeOrderId(err?.orderId ?? err?.order?.id);
       pendingTrade.status = 'OPEN_UNKNOWN';
       pendingTrade.needsReconciliation = true;
@@ -715,26 +852,22 @@ export async function runCanonicalAutoEntry(
         source: 'COMMITTEE',
         needsReconciliation: true,
         ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
+        reason: ORDER_OUTCOME_UNKNOWN,
         error: reasonMsg
       };
 
       if (params.decisionBundle) {
         params.decisionBundle.lifecycleStatus = 'OPEN_UNKNOWN';
         params.decisionBundle.finalTradeId = proposedTradeId;
-        params.decisionBundle.reconciliationMetadata = {
-          attemptCount: 1,
-          intentTimestamp: now,
-          source: 'COMMITTEE',
-          needsReconciliation: true,
-          ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
-          error: reasonMsg
-        };
+        params.decisionBundle.reconciliationMetadata = { ...pendingTrade.reconciliationMetadata };
         params.decisionBundle.tradeResult = {
           tradeId: proposedTradeId,
           status: 'OPEN_UNKNOWN',
+          side: canonicalSide,
           needsReconciliation: true,
           ...(thrownOrderId ? { orderId: thrownOrderId } : {}),
-          reason: reasonMsg
+          reason: reasonMsg,
+          error: reasonMsg
         };
         params.decisionBundle.events = params.decisionBundle.events || [];
         params.decisionBundle.events.push({

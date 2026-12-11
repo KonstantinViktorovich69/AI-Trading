@@ -100,7 +100,7 @@ describe('executeLimitOrderWithTimeout', () => {
         .fn()
         .mockResolvedValueOnce({ id: 'ord-multi-poll', status: 'open' })
         .mockResolvedValueOnce({ id: 'ord-multi-poll', status: 'open' })
-        .mockResolvedValueOnce({ id: 'ord-multi-poll', status: 'closed', price: 105.62 }),
+        .mockResolvedValueOnce({ id: 'ord-multi-poll', status: 'closed', average: 105.62, filled: 10, price: 105.62 }),
       cancelOrder: vi.fn()
     };
 
@@ -815,6 +815,160 @@ describe('executeSingleAccountOpen and executeRealOpenOnExchange with OTE', () =
       expect(res.needsReconciliation).toBe(true);
       expect(res.reason).toBe('ORDER_OUTCOME_UNKNOWN');
       expect(res.orderId).toBe('ord-ote-ambig');
+    });
+
+    it('P0-1b OTE: accepts average and cost/filled, rejects order.price fallback without average/cost and checks bounded fetchOrder once', async () => {
+      // Case A: cost/filled accepted
+      mockClientInstance.createOrder.mockResolvedValueOnce({
+        id: 'ord-ote-cost-filled',
+        status: 'closed',
+        filled: 2,
+        cost: 204,
+        price: 100
+      });
+
+      const costRes = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps(),
+        { targetPrice: 100, timeoutMs: 1000, pollIntervalMs: 5 }
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(costRes.success).toBe(true);
+      expect(costRes.orderId).toBe('ord-ote-cost-filled');
+      expect(costRes.entryPrice).toBeCloseTo(102, 6);
+
+      // Case B: closed with price=100, filled=2, NO average/cost -> bounded fetchOrder recovers actual price
+      vi.clearAllMocks();
+      resetCcxtClientPool();
+      mockClientInstance.market.mockImplementation((s: string) => mockClientInstance.markets[s] || { contractSize: 1, limits: { amount: { min: 0.001 } } });
+      mockClientInstance.loadMarkets.mockResolvedValue({});
+      mockClientInstance.fetchTicker.mockResolvedValue({ last: 100 });
+      mockClientInstance.amountToPrecision.mockImplementation((_sym: string, amt: number) => String(amt));
+      mockClientInstance.createOrder.mockResolvedValueOnce({
+        id: 'ord-ote-closed-no-price',
+        status: 'closed',
+        price: 100,
+        filled: 2
+      });
+      mockClientInstance.fetchOrder.mockResolvedValueOnce({
+        id: 'ord-ote-closed-no-price',
+        status: 'closed',
+        price: 100,
+        filled: 2,
+        average: 99.25
+      });
+
+      const recoveredRes = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps(),
+        { targetPrice: 100, timeoutMs: 1000, pollIntervalMs: 5 }
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(mockClientInstance.fetchOrder).toHaveBeenCalledTimes(1);
+      expect(mockClientInstance.cancelOrder).not.toHaveBeenCalled();
+      expect(recoveredRes.success).toBe(true);
+      expect(recoveredRes.orderId).toBe('ord-ote-closed-no-price');
+      expect(recoveredRes.entryPrice).toBe(99.25);
+
+      // Case C: closed with price=100, filled=2, NO average/cost even after bounded fetchOrder -> OPEN_UNKNOWN with orderId preserved (NOT OPEN at 100)
+      vi.clearAllMocks();
+      resetCcxtClientPool();
+      mockClientInstance.market.mockImplementation((s: string) => mockClientInstance.markets[s] || { contractSize: 1, limits: { amount: { min: 0.001 } } });
+      mockClientInstance.loadMarkets.mockResolvedValue({});
+      mockClientInstance.fetchTicker.mockResolvedValue({ last: 100 });
+      mockClientInstance.amountToPrecision.mockImplementation((_sym: string, amt: number) => String(amt));
+      mockClientInstance.createOrder.mockResolvedValueOnce({
+        id: 'ord-ote-still-no-fill-price',
+        status: 'closed',
+        price: 100,
+        filled: 2
+      });
+      mockClientInstance.fetchOrder.mockResolvedValue({
+        id: 'ord-ote-still-no-fill-price',
+        status: 'closed',
+        price: 100,
+        filled: 2
+      });
+
+      const unknownRes = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps(),
+        { targetPrice: 100, timeoutMs: 1000, pollIntervalMs: 5 }
+      );
+
+      expect(mockClientInstance.createOrder).toHaveBeenCalledTimes(1);
+      expect(mockClientInstance.fetchOrder).toHaveBeenCalled();
+      expect(mockClientInstance.cancelOrder).not.toHaveBeenCalled();
+      expect(unknownRes.success).toBe(false);
+      expect(unknownRes.entryPrice).toBeUndefined();
+      expect(unknownRes.orderId).toBe('ord-ote-still-no-fill-price');
+      expect(unknownRes.needsReconciliation).toBe(true);
+      expect(unknownRes.reason).toBe('ORDER_OUTCOME_UNKNOWN');
+    });
+
+    it('P0-1b Pre-order failures before createOrder explicitly set needsReconciliation=false and machine-readable reason', async () => {
+      const noClientRes = await executeSingleAccountOpen(
+        { ...accountConfig, apiKey: '' },
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+      expect(noClientRes.success).toBe(false);
+      expect(noClientRes.needsReconciliation).toBe(false);
+      expect(noClientRes.reason).toBeTruthy();
+
+      mockClientInstance.fetchTicker.mockResolvedValueOnce({ last: 0 });
+      const badPriceRes = await executeSingleAccountOpen(
+        accountConfig,
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        createMockDeps()
+      );
+      expect(badPriceRes.success).toBe(false);
+      expect(badPriceRes.needsReconciliation).toBe(false);
+      expect(badPriceRes.reason).toBeTruthy();
+      expect(mockClientInstance.createOrder).not.toHaveBeenCalled();
+
+      const disabledRes = await executeRealOpenOnExchange(
+        'BTC/USDT',
+        'LONG',
+        100,
+        10,
+        undefined,
+        undefined,
+        { ...createMockDeps(), isRealTradingAllowed: () => false }
+      );
+      expect(disabledRes.success).toBe(false);
+      expect(disabledRes.needsReconciliation).toBe(false);
+      expect(disabledRes.reason).toBeTruthy();
     });
   });
 });
