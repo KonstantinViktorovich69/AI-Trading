@@ -34,4 +34,5 @@ public/assets/aistudio/Paste_*
 public/assets/aistudio/*.jsonl
 public/assets/aistudio/gemini_prompt_*
 data/signal_ledger/
+data/real_close_attempts.json
 

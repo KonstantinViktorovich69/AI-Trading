@@ -629,5 +629,146 @@ describe('P0-2 manageActiveTrades fail-closed real full & partial close', () => 
     expect(paperTrade.status).toBe('CLOSED');
     expect(vBal).toBeGreaterThan(500);
   });
+
+  it('23. P0-2b: Watchdog rejects CONFIRMED_FULL_CLOSE when remainingContracts is missing/null/string/NaN/Infinity or data backfill is used', async () => {
+    const malformedPayloads = [
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'ord-missing-rem',
+        closePrice: 63100,
+        filledContracts: 2,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'ord-null-rem',
+        closePrice: 63100,
+        filledContracts: 2,
+        remainingContracts: null,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'ord-str-rem',
+        closePrice: 63100,
+        filledContracts: 2,
+        remainingContracts: '0',
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'ord-empty-str-rem',
+        closePrice: 63100,
+        filledContracts: 2,
+        remainingContracts: '',
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'ord-nan-rem',
+        closePrice: 63100,
+        filledContracts: 2,
+        remainingContracts: Number.NaN,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'ord-inf-rem',
+        closePrice: 63100,
+        filledContracts: 2,
+        remainingContracts: Number.POSITIVE_INFINITY,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        remainingContracts: 0,
+        needsReconciliation: false,
+        data: { id: 'unverified-data-id', average: 63100, filled: 2 }
+      }
+    ];
+
+    for (let i = 0; i < malformedPayloads.length; i++) {
+      const trade = makeRealTrade({ id: `rt_p02b_full_${i}` });
+      const deps = makeDeps(trade, {
+        executeRealCloseOnExchange: vi.fn().mockResolvedValue(malformedPayloads[i])
+      });
+      await manageActiveTrades(deps);
+
+      expect(trade.status).toBe('OPEN');
+      expect((trade as any).closeState).toBe('OPEN_UNKNOWN');
+      expect((trade as any).needsReconciliation).toBe(true);
+      expect((trade as any).closeNeedsReconciliation).toBe(true);
+      expect(trade.closeTime).toBeUndefined();
+      expect(trade.closePrice).toBeUndefined();
+      expect(trade.pnl).toBeUndefined();
+      expect(trade.outcome).toBeUndefined();
+      expect(trade.history.filter((h: any) => h.type === 'CLOSE')).toHaveLength(0);
+    }
+  });
+
+  it('24. P0-2b: Watchdog rejects malformed CONFIRMED_PARTIAL_CLOSE without mutating amount/margin/tpStages/SL/history', async () => {
+    const malformedPartials = [
+      {
+        executionState: 'CONFIRMED_PARTIAL_CLOSE',
+        success: true,
+        orderId: 'part-no-rem',
+        closePrice: 63600,
+        filledContracts: 1,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_PARTIAL_CLOSE',
+        success: true,
+        orderId: 'part-zero-rem',
+        closePrice: 63600,
+        filledContracts: 1,
+        remainingContracts: 0,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_PARTIAL_CLOSE',
+        success: true,
+        remainingContracts: 3,
+        needsReconciliation: false,
+        data: { id: 'data-only-id', average: 63600, filled: 1 }
+      }
+    ];
+
+    for (let i = 0; i < malformedPartials.length; i++) {
+      const trade = makeRealTrade({
+        id: `rt_p02b_part_${i}`,
+        takeProfit: 50000,
+        stopLoss: 65000,
+        currentPrice: 63500,
+        amount: 100,
+        margin: 100,
+        isProtected: true,
+        protectionLevel: 2,
+        tpStages: [{ closeRatio: 0.25, targetPercent: 2.0, targetPrice: 63700, executed: false }]
+      });
+      const deps = makeDeps(trade, {
+        executeRealPartialCloseOnExchange: vi.fn().mockResolvedValue(malformedPartials[i])
+      });
+
+      await manageActiveTrades(deps);
+
+      expect(trade.status).toBe('OPEN');
+      expect((trade as any).closeState).toBe('OPEN_UNKNOWN');
+      expect((trade as any).needsReconciliation).toBe(true);
+      expect(trade.amount).toBe(100);
+      expect(trade.margin).toBe(100);
+      expect(trade.stopLoss).toBe(65000);
+      expect(trade.tpStages[0].executed).toBe(false);
+      expect(trade.history.filter((h: any) => h.type === 'CLOSE')).toHaveLength(0);
+    }
+  });
 });
+
 

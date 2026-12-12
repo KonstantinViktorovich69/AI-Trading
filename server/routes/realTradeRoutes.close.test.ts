@@ -111,4 +111,76 @@ describe('P0-2 Real Close Route & No-Bypass Audit', () => {
     expect(tmCode).not.toMatch(/\.createOrder\s*\(/);
     expect(routeCode).not.toMatch(/\.createOrder\s*\(/);
   });
+
+  it('27. P0-2b: POST /api/real-trade/close rejects missing/null/string/NaN remainingContracts with HTTP 409, and missing/unknown side with HTTP 400 and zero engine calls', async () => {
+    const closeSpy = vi.fn();
+
+    const router = createRealTradeRouter({
+      getGlobalSettings: () => ({
+        exchangeApiConfig: { exchange: 'weex', apiKey: 'k', apiSecret: 's', password: 'p', isEnabled: true }
+      }),
+      getVirtualTrades: () => [],
+      saveTradeDB: vi.fn(),
+      sendTelegramMessage: vi.fn(async () => {}),
+      sendTelegramTestMessage: vi.fn(async () => ({ success: true })),
+      enrichExchangeError: (e: any) => String(e),
+      getCcxtClient: () => ({}),
+      getUnifiedTradeClosePnl: () => ({ pnlUsd: 0 }),
+      findTickerInMap: () => null,
+      getWsTickers: () => ({}),
+      getGlobalCcxtTickers: () => ({}),
+      getTradeSyncAttempts: () => new Map(),
+      getRealPositionsCache: () => ({ data: [], lastUpdated: 0 }),
+      setRealPositionsCache: vi.fn(),
+      isRealTradingAllowed: () => true,
+      executeRealCloseOnExchange: closeSpy
+    } as any);
+
+    await withTestServer(router, async (baseUrl) => {
+      // Missing side -> HTTP 400, zero engine calls
+      const rNoSide = await fetch(`${baseUrl}/api/real-trade/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'BTC/USDT' })
+      });
+      expect(rNoSide.status).toBe(400);
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      // Unknown side -> HTTP 400, zero engine calls
+      const rBadSide = await fetch(`${baseUrl}/api/real-trade/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'BTC/USDT', side: 'HOLD' })
+      });
+      expect(rBadSide.status).toBe(400);
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      // Malformed remainingContracts variants -> HTTP 409 + needsReconciliation=true
+      const malformedResults = [
+        { executionState: 'CONFIRMED_FULL_CLOSE', success: true, orderId: 'r-1', closePrice: 64000, filledContracts: 1, needsReconciliation: false },
+        { executionState: 'CONFIRMED_FULL_CLOSE', success: true, orderId: 'r-2', closePrice: 64000, filledContracts: 1, remainingContracts: null, needsReconciliation: false },
+        { executionState: 'CONFIRMED_FULL_CLOSE', success: true, orderId: 'r-3', closePrice: 64000, filledContracts: 1, remainingContracts: '0', needsReconciliation: false },
+        { executionState: 'CONFIRMED_FULL_CLOSE', success: true, orderId: 'r-4', closePrice: 64000, filledContracts: 1, remainingContracts: Number.NaN, needsReconciliation: false },
+        { executionState: 'CONFIRMED_FULL_CLOSE', success: true, remainingContracts: 0, needsReconciliation: false, data: { id: 'data-ord', average: 64000, filled: 1 } }
+      ];
+
+      for (const payload of malformedResults) {
+        closeSpy.mockResolvedValueOnce(payload);
+        const r = await fetch(`${baseUrl}/api/real-trade/close`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol: 'BTC/USDT', side: 'BUY' })
+        });
+        const body: any = await r.json();
+        expect(r.status).toBe(409);
+        expect(body.success).toBe(false);
+        expect(body.executionState).toBe('UNKNOWN');
+        expect(body.needsReconciliation).toBe(true);
+      }
+
+      // BUY normalized to LONG passes to engine
+      expect(closeSpy).toHaveBeenCalledWith('BTC/USDT', 'LONG', expect.any(Object));
+    });
+  });
 });
+

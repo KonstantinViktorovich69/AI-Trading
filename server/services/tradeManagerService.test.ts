@@ -190,5 +190,102 @@ describe('TradeManagerService', () => {
     expect(telegramMessages.some(m => m.includes('All active REAL positions are being forcibly market-closed'))).toBe(false);
     expect(telegramMessages.some(m => m.includes('reconciliation') || m.includes('UNKNOWN') || m.includes('OPEN_UNKNOWN'))).toBe(true);
   });
+
+  it('27. P0-2b: Circuit breaker rejects CONFIRMED_FULL_CLOSE when remainingContracts is undefined/null/string/NaN/Infinity or relies on data backfill', async () => {
+    const malformedCases = [
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'cb-missing-rem',
+        closePrice: 3090,
+        filledContracts: 1,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'cb-null-rem',
+        closePrice: 3090,
+        filledContracts: 1,
+        remainingContracts: null,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'cb-str-rem',
+        closePrice: 3090,
+        filledContracts: 1,
+        remainingContracts: '0',
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        orderId: 'cb-nan-rem',
+        closePrice: 3090,
+        filledContracts: 1,
+        remainingContracts: Number.NaN,
+        needsReconciliation: false
+      },
+      {
+        executionState: 'CONFIRMED_FULL_CLOSE',
+        success: true,
+        remainingContracts: 0,
+        needsReconciliation: false,
+        data: { id: 'cb-data-only', average: 3090, filled: 1 }
+      }
+    ];
+
+    for (let i = 0; i < malformedCases.length; i++) {
+      const rt: any = {
+        id: `rt_cb_p02b_${i}`,
+        symbol: 'ETH/USDT',
+        side: 'SHORT',
+        status: 'OPEN',
+        entryPrice: 3000,
+        currentPrice: 3100,
+        amount: 50,
+        leverage: 5,
+        isReal: true,
+        history: []
+      };
+
+      const manager = new TradeManagerService({
+        getVirtualTrades: () => [rt],
+        getGlobalSettings: () => ({ exchangeApiConfig: { isEnabled: false } }),
+        getGlobalCcxtTickers: () => ({}),
+        getWsTickers: () => ({}),
+        getGlobalTrueOhlcv: () => ({}),
+        getGlobalMarketPulse: () => ({ sentiment: 'NEUTRAL', bias: 0 }),
+        getAiKnowledgeBase: () => [],
+        getCcxtClient: vi.fn(),
+        executeWithRetry: vi.fn(),
+        saveTradeDB: vi.fn(async () => {}),
+        saveBalanceDB: vi.fn(),
+        saveKnowledgeDB: vi.fn(),
+        sendTelegramMessage: vi.fn(),
+        emitSignalsUpdated: vi.fn(),
+        executeRealCloseOnExchange: vi.fn().mockResolvedValue(malformedCases[i]),
+        executeRealPartialCloseOnExchange: vi.fn(),
+        executeRealOpenOnExchange: vi.fn(),
+        setRealTradeSlTpOnExchange: vi.fn(),
+        runAiGeneration: vi.fn()
+      }, { virtualBalance: 1000 });
+
+      await manager.triggerCircuitBreaker('Real Drawdown Test');
+
+      expect(rt.status).toBe('OPEN');
+      expect(rt.closeState).toBe('OPEN_UNKNOWN');
+      expect(rt.needsReconciliation).toBe(true);
+      expect(rt.closeNeedsReconciliation).toBe(true);
+      expect(rt.closeTime).toBeUndefined();
+      expect(rt.closePrice).toBeUndefined();
+      expect(rt.pnl).toBeUndefined();
+      expect(rt.outcome).toBeUndefined();
+      expect(rt.history.filter((h: any) => h.type === 'CLOSE')).toHaveLength(0);
+    }
+  });
 });
+
 

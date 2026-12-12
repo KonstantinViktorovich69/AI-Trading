@@ -130,7 +130,7 @@ export async function setupStaticAndViteMiddleware(app: Express, isProd = proces
       configFile: path.resolve(process.cwd(), 'vite.config.ts'),
       server: {
         middlewareMode: true,
-        hmr: false,
+        ...(httpServer ? { hmr: { server: httpServer } } : {}),
         watch: {
           ignored: [
             '**/data/**',

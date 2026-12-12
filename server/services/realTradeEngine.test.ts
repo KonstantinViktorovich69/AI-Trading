@@ -1354,5 +1354,435 @@ describe('P0-2 Fail-closed real full & partial close lifecycle', () => {
   });
 });
 
+describe('P0-2b Close Attempt Idempotency & Strict Side Matching', () => {
+  const baseMarket = {
+    symbol: 'BTC/USDT:USDT',
+    contractSize: 1,
+    precision: { amount: 0.001 },
+    limits: { amount: { min: 0.001 } }
+  };
 
+  let mockCloseClient: any;
+  let globalSettingsRef: any;
+  const originalCcxtWeex = (ccxt as any).weex;
 
+  const createCloseDeps = () => ({
+    isRealTradingAllowed: () => true,
+    getGlobalSettings: () => globalSettingsRef,
+    formatFuturesSymbol: (s: string) => (s.includes(':') ? s : `${s}:USDT`),
+    enrichExchangeError: (err: any) => err?.message || String(err)
+  });
+
+  beforeEach(() => {
+    resetCcxtClientPool();
+    vi.clearAllMocks();
+    delete process.env.OFFLINE_MODE;
+    delete process.env.TEST_MODE;
+
+    globalSettingsRef = {
+      exchangeApiConfig: {
+        name: 'PrimaryP02bAcc',
+        exchange: 'weex',
+        apiKey: 'p02b_key_1',
+        apiSecret: 'p02b_sec_1',
+        password: 'p02b_pw_1',
+        isEnabled: true
+      }
+    };
+
+    mockCloseClient = {
+      id: 'weex',
+      markets: {
+        'BTC/USDT:USDT': baseMarket,
+        'BTC/USDT': baseMarket
+      },
+      market: vi.fn((s: string) => mockCloseClient.markets[s] || baseMarket),
+      has: {
+        cancelAllOrders: true,
+        fetchOpenOrders: true,
+        setMarginMode: false,
+        setLeverage: false
+      },
+      loadMarkets: vi.fn().mockResolvedValue({}),
+      fetchPositions: vi.fn(),
+      fetchOpenOrders: vi.fn().mockResolvedValue([]),
+      cancelAllOrders: vi.fn().mockResolvedValue({}),
+      cancelOrder: vi.fn().mockResolvedValue({}),
+      createOrder: vi.fn(),
+      fetchOrder: vi.fn(),
+      amountToPrecision: vi.fn((_sym: string, amt: number) => String(Number(amt.toFixed(4))))
+    };
+
+    (ccxt as any).weex = class {
+      constructor() {
+        return mockCloseClient;
+      }
+    };
+  });
+
+  afterAll(() => {
+    (ccxt as any).weex = originalCcxtWeex;
+    resetCcxtClientPool();
+  });
+
+  it('1. Sequential duplicate full close with same closeAttemptId invokes createOrder once and returns saved CONFIRMED outcome', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+      .mockResolvedValueOnce([]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'dup-full-seq-1',
+      status: 'closed',
+      average: 64100,
+      filled: 2
+    });
+
+    const attemptId = `p02b-seq-full-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const first: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps(), { closeAttemptId: attemptId });
+    const second: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps(), { closeAttemptId: attemptId });
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(first.success).toBe(true);
+    expect(first.executionState).toBe('CONFIRMED_FULL_CLOSE');
+    expect(second.success).toBe(true);
+    expect(second.executionState).toBe('CONFIRMED_FULL_CLOSE');
+    expect(second.orderId).toBe('dup-full-seq-1');
+    expect(second.closePrice).toBe(64100);
+    expect(second.filledContracts).toBe(2);
+    expect(second.remainingContracts).toBe(0);
+    expect(second.needsReconciliation).toBe(false);
+  });
+
+  it('2. Concurrent duplicate full close with same closeAttemptId invokes createOrder once', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+      .mockResolvedValueOnce([]);
+    mockCloseClient.createOrder.mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+      return {
+        id: 'dup-full-conc-1',
+        status: 'closed',
+        average: 64250,
+        filled: 2
+      };
+    });
+
+    const attemptId = `p02b-conc-full-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const deps = createCloseDeps();
+    const [r1, r2]: any[] = await Promise.all([
+      executeRealCloseOnExchange('BTC/USDT', 'LONG', deps, { closeAttemptId: attemptId }),
+      executeRealCloseOnExchange('BTC/USDT', 'LONG', deps, { closeAttemptId: attemptId })
+    ]);
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(r1.orderId).toBe('dup-full-conc-1');
+    expect(r2.orderId).toBe('dup-full-conc-1');
+    expect(r1.executionState).toBe('CONFIRMED_FULL_CLOSE');
+    expect(r2.executionState).toBe('CONFIRMED_FULL_CLOSE');
+  });
+
+  it('3. Duplicate partial close with same closeAttemptId invokes createOrder once', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 4 }])
+      .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 3 }]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'dup-part-1',
+      status: 'closed',
+      average: 63500,
+      filled: 1
+    });
+
+    const attemptId = `p02b-part-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const first: any = await executeRealPartialCloseOnExchange('BTC/USDT', 'SHORT', 0.25, createCloseDeps(), { closeAttemptId: attemptId });
+    const second: any = await executeRealPartialCloseOnExchange('BTC/USDT', 'SHORT', 0.25, createCloseDeps(), { closeAttemptId: attemptId });
+
+    expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+    expect(first.executionState).toBe('CONFIRMED_PARTIAL_CLOSE');
+    expect(second.executionState).toBe('CONFIRMED_PARTIAL_CLOSE');
+    expect(second.orderId).toBe('dup-part-1');
+    expect(second.remainingContracts).toBe(3);
+  });
+
+  it('4. Multi-account duplicate closeAttemptId invokes at most 1 createOrder per enabled account', async () => {
+    globalSettingsRef = {
+      exchangeApiConfig: {
+        name: 'PrimaryMultiP02b',
+        exchange: 'weex',
+        apiKey: 'multi_p02b_k1',
+        apiSecret: 'multi_p02b_s1',
+        isEnabled: true,
+        multiAccounts: [
+          {
+            id: 'copy_p02b_1',
+            name: 'CopyMultiP02b',
+            exchange: 'weex',
+            apiKey: 'multi_p02b_k2',
+            apiSecret: 'multi_p02b_s2',
+            isEnabled: true
+          }
+        ]
+      }
+    };
+
+    const acc1Client = {
+      ...mockCloseClient,
+      fetchPositions: vi.fn()
+        .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+        .mockResolvedValueOnce([]),
+      createOrder: vi.fn().mockResolvedValue({
+        id: 'multi-ord-1',
+        status: 'closed',
+        average: 64100,
+        filled: 2
+      })
+    };
+    const acc2Client = {
+      ...mockCloseClient,
+      fetchPositions: vi.fn()
+        .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 1 }])
+        .mockResolvedValueOnce([]),
+      createOrder: vi.fn().mockResolvedValue({
+        id: 'multi-ord-2',
+        status: 'closed',
+        average: 64110,
+        filled: 1
+      })
+    };
+
+    let ctorCount = 0;
+    (ccxt as any).weex = class {
+      constructor() {
+        ctorCount++;
+        return ctorCount === 1 ? acc1Client : acc2Client;
+      }
+    };
+
+    const attemptId = `p02b-multi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const first: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps(), { closeAttemptId: attemptId });
+    const second: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps(), { closeAttemptId: attemptId });
+
+    expect(acc1Client.createOrder).toHaveBeenCalledTimes(1);
+    expect(acc2Client.createOrder).toHaveBeenCalledTimes(1);
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+    expect(second.multiAccountExecutedCount).toBe(2);
+    expect(second.orderId).toBe('multi-ord-1');
+  });
+
+  it('5. Strict side matching: LONG/SHORT mismatch does NOT call createOrder or cleanup and returns NOT_EXECUTED/POSITION_SIDE_MISMATCH for full & partial', async () => {
+    // Full close LONG when only SHORT exists
+    mockCloseClient.fetchPositions.mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 3 }]);
+    const fullLongMismatch: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(mockCloseClient.cancelAllOrders).not.toHaveBeenCalled();
+    expect(fullLongMismatch.success).toBe(false);
+    expect(fullLongMismatch.executionState).toBe('NOT_EXECUTED');
+    expect(fullLongMismatch.needsReconciliation).toBe(false);
+    expect(fullLongMismatch.reason).toBe('POSITION_SIDE_MISMATCH');
+
+    // Full close SHORT when only LONG exists
+    mockCloseClient.fetchPositions.mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    const fullShortMismatch: any = await executeRealCloseOnExchange('BTC/USDT', 'SHORT', createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(mockCloseClient.cancelAllOrders).not.toHaveBeenCalled();
+    expect(fullShortMismatch.success).toBe(false);
+    expect(fullShortMismatch.executionState).toBe('NOT_EXECUTED');
+    expect(fullShortMismatch.needsReconciliation).toBe(false);
+    expect(fullShortMismatch.reason).toBe('POSITION_SIDE_MISMATCH');
+
+    // Partial close LONG when only SHORT exists
+    mockCloseClient.fetchPositions.mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'short', contracts: 3 }]);
+    const partLongMismatch: any = await executeRealPartialCloseOnExchange('BTC/USDT', 'LONG', 0.5, createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(mockCloseClient.cancelAllOrders).not.toHaveBeenCalled();
+    expect(partLongMismatch.success).toBe(false);
+    expect(partLongMismatch.executionState).toBe('NOT_EXECUTED');
+    expect(partLongMismatch.needsReconciliation).toBe(false);
+    expect(partLongMismatch.reason).toBe('POSITION_SIDE_MISMATCH');
+
+    // Partial close SHORT when only LONG exists
+    mockCloseClient.fetchPositions.mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }]);
+    const partShortMismatch: any = await executeRealPartialCloseOnExchange('BTC/USDT', 'SHORT', 0.5, createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(mockCloseClient.cancelAllOrders).not.toHaveBeenCalled();
+    expect(partShortMismatch.success).toBe(false);
+    expect(partShortMismatch.executionState).toBe('NOT_EXECUTED');
+    expect(partShortMismatch.needsReconciliation).toBe(false);
+    expect(partShortMismatch.reason).toBe('POSITION_SIDE_MISMATCH');
+  });
+
+  it('6. Missing/unknown/ambiguous exchange position side returns UNKNOWN with zero createOrder; unknown trade side returns NOT_EXECUTED without buy/sell coercion', async () => {
+    mockCloseClient.fetchPositions.mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', contracts: 2 }]); // missing side
+    const missingSideRes: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(missingSideRes.success).toBe(false);
+    expect(missingSideRes.executionState).toBe('UNKNOWN');
+    expect(missingSideRes.needsReconciliation).toBe(true);
+
+    mockCloseClient.fetchPositions.mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'both', contracts: 2 }]);
+    const unknownExSideRes: any = await executeRealPartialCloseOnExchange('BTC/USDT', 'SHORT', 0.5, createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(unknownExSideRes.success).toBe(false);
+    expect(unknownExSideRes.executionState).toBe('UNKNOWN');
+    expect(unknownExSideRes.needsReconciliation).toBe(true);
+
+    const invalidTradeSide: any = await executeRealCloseOnExchange('BTC/USDT', 'SIDEWAYS' as any, createCloseDeps());
+    expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+    expect(invalidTradeSide.success).toBe(false);
+    expect(invalidTradeSide.executionState).toBe('NOT_EXECUTED');
+    expect(invalidTradeSide.needsReconciliation).toBe(false);
+  });
+
+  it('7. Hedge mode: post-close opposite-side position does NOT count as remaining exposure of closed side', async () => {
+    mockCloseClient.fetchPositions
+      .mockResolvedValueOnce([
+        { symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 },
+        { symbol: 'BTC/USDT:USDT', side: 'short', contracts: 3 }
+      ])
+      .mockResolvedValueOnce([
+        { symbol: 'BTC/USDT:USDT', side: 'short', contracts: 3 }
+      ]);
+    mockCloseClient.createOrder.mockResolvedValueOnce({
+      id: 'hedge-close-long-1',
+      status: 'closed',
+      average: 64400,
+      filled: 2
+    });
+
+    const res: any = await executeRealCloseOnExchange('BTC/USDT', 'BUY', createCloseDeps());
+    expect(mockCloseClient.createOrder).toHaveBeenCalledWith(
+      'BTC/USDT:USDT',
+      'market',
+      'sell',
+      2,
+      undefined,
+      expect.objectContaining({ reduceOnly: true })
+    );
+    expect(res.success).toBe(true);
+    expect(res.executionState).toBe('CONFIRMED_FULL_CLOSE');
+    expect(res.remainingContracts).toBe(0);
+    expect(res.needsReconciliation).toBe(false);
+  });
+
+  it('8. Durable closeAttemptId guard: reserves BEFORE cleanup/createOrder, survives restart (replay & IN_FLIGHT -> UNKNOWN), and writes zero secrets', async () => {
+    const os = await import('os');
+    const fs = await import('fs');
+    const path = await import('path');
+    const { AtomicStateStore } = await import('../atomicDbSaver.ts');
+    const { RealCloseAttemptGuard } = await import('./realCloseAttemptGuard.ts');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p02b-close-guard-'));
+    const storeFile = path.join(tmpDir, 'attempts.json');
+
+    try {
+      // A) Verify IN_FLIGHT is persisted on disk BEFORE cancelAllOrders & createOrder run, and survives restart
+      let sawInFlightBeforeCleanup = false;
+      let sawInFlightBeforeCreateOrder = false;
+
+      mockCloseClient.fetchPositions
+        .mockResolvedValueOnce([{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 2 }])
+        .mockResolvedValueOnce([]);
+      mockCloseClient.cancelAllOrders.mockImplementation(async () => {
+        if (fs.existsSync(storeFile)) {
+          const disk = JSON.parse(fs.readFileSync(storeFile, 'utf-8'));
+          const vals: any[] = Object.values(disk.attempts || {});
+          if (vals.some((r) => r.closeAttemptId === 'restart-seq-1' && r.status === 'IN_FLIGHT')) {
+            sawInFlightBeforeCleanup = true;
+          }
+        }
+        return {};
+      });
+      mockCloseClient.createOrder.mockImplementationOnce(async () => {
+        if (fs.existsSync(storeFile)) {
+          const disk = JSON.parse(fs.readFileSync(storeFile, 'utf-8'));
+          const vals: any[] = Object.values(disk.attempts || {});
+          if (vals.some((r) => r.closeAttemptId === 'restart-seq-1' && r.status === 'IN_FLIGHT')) {
+            sawInFlightBeforeCreateOrder = true;
+          }
+        }
+        return {
+          id: 'restart-ord-1',
+          status: 'closed',
+          average: 64555,
+          filled: 2,
+          info: { secretLeakCheck: 'should-not-persist-in-journal' }
+        };
+      });
+
+      const guard1 = new RealCloseAttemptGuard(new AtomicStateStore(storeFile, { maxBackups: 2 }));
+      const deps1: any = { ...createCloseDeps(), closeAttemptGuard: guard1 };
+      const first: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', deps1, { closeAttemptId: 'restart-seq-1' });
+
+      expect(sawInFlightBeforeCleanup).toBe(true);
+      expect(sawInFlightBeforeCreateOrder).toBe(true);
+      expect(first.success).toBe(true);
+      expect(first.executionState).toBe('CONFIRMED_FULL_CLOSE');
+      expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+
+      // Simulate restart with fresh RealCloseAttemptGuard on the same file
+      const guard2 = new RealCloseAttemptGuard(new AtomicStateStore(storeFile, { maxBackups: 2 }));
+      const deps2: any = { ...createCloseDeps(), closeAttemptGuard: guard2 };
+      const replayedAfterRestart: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', deps2, { closeAttemptId: 'restart-seq-1' });
+
+      expect(mockCloseClient.createOrder).toHaveBeenCalledTimes(1);
+      expect(replayedAfterRestart.success).toBe(true);
+      expect(replayedAfterRestart.executionState).toBe('CONFIRMED_FULL_CLOSE');
+      expect(replayedAfterRestart.orderId).toBe('restart-ord-1');
+      expect(replayedAfterRestart.closePrice).toBe(64555);
+      expect(replayedAfterRestart.remainingContracts).toBe(0);
+
+      // B) Seed an unfinished IN_FLIGHT record on disk (crashed process) -> restart MUST fail closed as UNKNOWN with 0 exchange calls
+      const crashStore = new AtomicStateStore(storeFile, { maxBackups: 2 });
+      const { computeAccountFingerprint } = await import('./realCloseAttemptGuard.ts');
+      const fp = computeAccountFingerprint(globalSettingsRef.exchangeApiConfig);
+      await crashStore.saveState((prev: any) => ({
+        ...prev,
+        schemaVersion: 1,
+        attempts: {
+          ...(prev?.attempts || {}),
+          [`crashed-attempt-99::${fp}`]: {
+            attemptKey: `crashed-attempt-99::${fp}`,
+            kind: 'FULL',
+            closeAttemptId: 'crashed-attempt-99',
+            symbol: 'BTC/USDT:USDT',
+            side: 'LONG',
+            accountFingerprint: fp,
+            status: 'IN_FLIGHT',
+            createdAt: Date.now() - 5000,
+            updatedAt: Date.now() - 5000
+          }
+        }
+      }));
+
+      mockCloseClient.createOrder.mockClear();
+      mockCloseClient.cancelAllOrders.mockClear();
+      const guardAfterCrash = new RealCloseAttemptGuard(new AtomicStateStore(storeFile, { maxBackups: 2 }));
+      const depsAfterCrash: any = { ...createCloseDeps(), closeAttemptGuard: guardAfterCrash };
+      const crashReplay: any = await executeRealCloseOnExchange('BTC/USDT', 'LONG', depsAfterCrash, {
+        closeAttemptId: 'crashed-attempt-99'
+      });
+
+      expect(mockCloseClient.createOrder).not.toHaveBeenCalled();
+      expect(mockCloseClient.cancelAllOrders).not.toHaveBeenCalled();
+      expect(crashReplay.success).toBe(false);
+      expect(crashReplay.executionState).toBe('UNKNOWN');
+      expect(crashReplay.needsReconciliation).toBe(true);
+      expect(crashReplay.reason).toBe('CLOSE_ATTEMPT_IN_FLIGHT_OR_UNFINALIZED');
+
+      // C) Raw journal on disk MUST contain zero secrets / raw exchange payloads / clients
+      const rawDisk = fs.readFileSync(storeFile, 'utf-8');
+      expect(rawDisk).not.toContain('p02b_key_1');
+      expect(rawDisk).not.toContain('p02b_sec_1');
+      expect(rawDisk).not.toContain('p02b_pw_1');
+      expect(rawDisk).not.toContain('"apiKey"');
+      expect(rawDisk).not.toContain('"apiSecret"');
+      expect(rawDisk).not.toContain('"password"');
+      expect(rawDisk).not.toContain('"credentials"');
+      expect(rawDisk).not.toContain('"config"');
+      expect(rawDisk).not.toContain('"client"');
+      expect(rawDisk).not.toContain('"data":');
+      expect(rawDisk).not.toContain('should-not-persist-in-journal');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

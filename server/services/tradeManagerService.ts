@@ -3,7 +3,11 @@ import { getUnifiedTradeClosePnl } from '../quant.ts';
 import { getCostModel, getShadowTakerCostModel } from './costModel.ts';
 import { applyPendingGapsToOpenTrades, recordGap, getRecordedGaps } from './heartbeatService.ts';
 import { PROCESS_STARTED_AT } from './buildInfo.ts';
-import { normalizeOrderId, extractActualFillPrice, ORDER_OUTCOME_UNKNOWN } from './realTradeEngine.ts';
+import {
+  normalizeOrderId,
+  ORDER_OUTCOME_UNKNOWN,
+  validateConfirmedFullCloseResult
+} from './realTradeEngine.ts';
 
 function sanitizeCloseError(err: unknown): string | undefined {
   if (err === undefined || err === null) return undefined;
@@ -401,33 +405,20 @@ export class TradeManagerService {
         console.log(`[CB] Error delegating close for ${t.symbol}:`, e?.message || e);
       }
 
-      const closeOrderId = res ? normalizeOrderId(res.orderId ?? res.data?.id) : undefined;
-      const actualClosePrice = res
-        ? ((typeof res.closePrice === 'number' && Number.isFinite(res.closePrice) && res.closePrice > 0)
-          ? res.closePrice
-          : extractActualFillPrice(res.data))
-        : undefined;
-      const filledNum = Number(res?.filledContracts ?? res?.data?.filled);
-      const remainingOk = res?.remainingContracts === undefined || Number(res.remainingContracts) === 0;
-      const isConfirmedFull =
-        !closeThrownErr &&
-        Boolean(res) &&
-        res.success === true &&
-        res.executionState === 'CONFIRMED_FULL_CLOSE' &&
-        res.needsReconciliation !== true &&
-        Boolean(closeOrderId) &&
-        typeof actualClosePrice === 'number' &&
-        Number.isFinite(actualClosePrice) &&
-        actualClosePrice > 0 &&
-        Number.isFinite(filledNum) &&
-        filledNum > 0 &&
-        remainingOk;
+      const closeOrderId = res ? normalizeOrderId(res.orderId) : undefined;
+      const fullValidation = closeThrownErr
+        ? { ok: false as const, reason: ORDER_OUTCOME_UNKNOWN }
+        : validateConfirmedFullCloseResult(res);
 
-      if (isConfirmedFull) {
+      if (fullValidation.ok) {
+        const confirmedOrderId = fullValidation.orderId;
+        const actualClosePrice = fullValidation.closePrice;
+        const filledNum = fullValidation.filledContracts;
+
         t.status = 'CLOSED';
         t.closeState = 'CONFIRMED_FULL_CLOSE';
-        t.closeOrderId = closeOrderId;
-        t.closePrice = actualClosePrice!;
+        t.closeOrderId = confirmedOrderId;
+        t.closePrice = actualClosePrice;
         t.closePriceSource = 'ACTUAL_FILL';
         t.closeTime = Date.now();
         t.closeConfirmedAt = t.closeTime;
@@ -435,7 +426,9 @@ export class TradeManagerService {
         t.needsReconciliation = false;
         t.filledContracts = filledNum;
         t.remainingContracts = 0;
-        if (typeof res.requestedContracts === 'number') t.requestedContracts = res.requestedContracts;
+        if (typeof res.requestedContracts === 'number' && Number.isFinite(res.requestedContracts)) {
+          t.requestedContracts = res.requestedContracts;
+        }
         if (res.warning) t.closeWarning = sanitizeCloseError(res.warning);
 
         const costModel = getCostModel(this.deps.getGlobalSettings());
@@ -443,7 +436,7 @@ export class TradeManagerService {
         const { pnlUsd, grossPnlUsd, feeUsd, slippageUsd, leveragedPct } = getUnifiedTradeClosePnl(
           t.side,
           t.entryPrice,
-          actualClosePrice!,
+          actualClosePrice,
           t.amount || 0,
           t.leverage || 1,
           costModel
@@ -524,9 +517,15 @@ export class TradeManagerService {
         if (closeOrderId) t.closeOrderId = closeOrderId;
         t.closeReason = failReason;
         t.closeError = failErr;
-        if (typeof res?.requestedContracts === 'number') t.requestedContracts = res.requestedContracts;
-        if (Number.isFinite(filledNum) && filledNum > 0) t.filledContracts = filledNum;
-        if (typeof res?.remainingContracts === 'number') t.remainingContracts = res.remainingContracts;
+        if (typeof res?.requestedContracts === 'number' && Number.isFinite(res.requestedContracts)) {
+          t.requestedContracts = res.requestedContracts;
+        }
+        if (typeof res?.filledContracts === 'number' && Number.isFinite(res.filledContracts) && res.filledContracts > 0) {
+          t.filledContracts = res.filledContracts;
+        }
+        if (typeof res?.remainingContracts === 'number' && Number.isFinite(res.remainingContracts)) {
+          t.remainingContracts = res.remainingContracts;
+        }
         if (res?.warning) t.closeWarning = sanitizeCloseError(res.warning);
         try {
           await this.deps.saveTradeDB(t, true);

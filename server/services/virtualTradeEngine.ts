@@ -16,7 +16,12 @@ import { scheduleModelV2RetrainIfNeeded } from './quantModelV2.ts';
 import { resolveActiveExchange } from './activeExchange.ts';
 import { formatPricePrecision, formatPriceStr } from '../utils/pricePrecision.ts';
 import { computeRealEquityUsd, computeTradeRiskUsd } from './realRiskGuard.ts';
-import { normalizeOrderId, extractActualFillPrice, ORDER_OUTCOME_UNKNOWN } from './realTradeEngine.ts';
+import {
+  normalizeOrderId,
+  ORDER_OUTCOME_UNKNOWN,
+  validateConfirmedFullCloseResult,
+  validateConfirmedPartialCloseResult
+} from './realTradeEngine.ts';
 
 function sanitizeCloseError(err: unknown): string | undefined {
   if (err === undefined || err === null) return undefined;
@@ -671,31 +676,24 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
               console.log(`[WATCHDOG MULTI-TP REAL EXE] Failed to execute partial TP order for ${trade.symbol}:`, e?.message || e);
             }
 
-            const partialOrderId = resPc ? normalizeOrderId(resPc.orderId ?? resPc.data?.id) : undefined;
-            const rawFillPrice = resPc
-              ? ((typeof resPc.closePrice === 'number' && Number.isFinite(resPc.closePrice) && resPc.closePrice > 0)
-                ? resPc.closePrice
-                : extractActualFillPrice(resPc.data))
-              : undefined;
-            const filledNum = Number(resPc?.filledContracts ?? resPc?.closedContracts ?? resPc?.data?.filled);
-            const remainingNum = Number(resPc?.remainingContracts);
-            const isConfirmedPartial =
-              !partialThrownErr &&
-              Boolean(resPc) &&
-              resPc.success === true &&
-              resPc.executionState === 'CONFIRMED_PARTIAL_CLOSE' &&
-              resPc.needsReconciliation !== true &&
-              Boolean(partialOrderId) &&
-              typeof rawFillPrice === 'number' &&
-              Number.isFinite(rawFillPrice) &&
-              rawFillPrice > 0 &&
-              Number.isFinite(filledNum) &&
-              filledNum > 0 &&
-              Number.isFinite(remainingNum) &&
-              remainingNum > 0;
+            const partialOrderId = resPc ? normalizeOrderId(resPc.orderId) : undefined;
+            const validationPc = partialThrownErr
+              ? { ok: false as const, reason: ORDER_OUTCOME_UNKNOWN }
+              : validateConfirmedPartialCloseResult(resPc);
+            const strictFilled =
+              typeof resPc?.filledContracts === 'number' && Number.isFinite(resPc.filledContracts) && resPc.filledContracts > 0
+                ? resPc.filledContracts
+                : undefined;
+            const strictRemaining =
+              typeof resPc?.remainingContracts === 'number' && Number.isFinite(resPc.remainingContracts) && resPc.remainingContracts >= 0
+                ? resPc.remainingContracts
+                : undefined;
 
-            if (isConfirmedPartial) {
-              partialClosePrice = rawFillPrice!;
+            if (validationPc.ok) {
+              const confirmedPartialId = validationPc.orderId;
+              const filledNum = validationPc.filledContracts;
+              const remainingNum = validationPc.remainingContracts;
+              partialClosePrice = validationPc.closePrice;
               const prevAmount = Number(trade.amount || 0);
               const totalPreContracts = filledNum + remainingNum;
               actualRatioClosed = totalPreContracts > 0 ? Math.min(1, filledNum / totalPreContracts) : ratioToClose;
@@ -704,7 +702,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
 
               const confirmedAt = Date.now();
               trade.closeState = 'CONFIRMED_PARTIAL_CLOSE';
-              trade.closeOrderId = partialOrderId;
+              trade.closeOrderId = confirmedPartialId;
               trade.closePrice = partialClosePrice;
               trade.closePriceSource = 'ACTUAL_FILL';
               if (typeof resPc.requestedContracts === 'number') {
@@ -720,7 +718,7 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
 
               if (stageObj) {
                 stageObj.closeState = 'CONFIRMED_PARTIAL_CLOSE';
-                stageObj.closeOrderId = partialOrderId;
+                stageObj.closeOrderId = confirmedPartialId;
                 stageObj.closePrice = partialClosePrice;
                 stageObj.requestedContracts = resPc.requestedContracts;
                 stageObj.filledContracts = filledNum;
@@ -776,9 +774,11 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
               if (partialOrderId) trade.closeOrderId = partialOrderId;
               trade.closeReason = failReason;
               trade.closeError = failErr;
-              if (typeof resPc?.requestedContracts === 'number') trade.requestedContracts = resPc.requestedContracts;
-              if (Number.isFinite(filledNum) && filledNum > 0) trade.filledContracts = filledNum;
-              if (Number.isFinite(remainingNum) && remainingNum >= 0) trade.remainingContracts = remainingNum;
+              if (typeof resPc?.requestedContracts === 'number' && Number.isFinite(resPc.requestedContracts)) {
+                trade.requestedContracts = resPc.requestedContracts;
+              }
+              if (strictFilled !== undefined) trade.filledContracts = strictFilled;
+              if (strictRemaining !== undefined) trade.remainingContracts = strictRemaining;
               if (resPc?.warning) trade.closeWarning = sanitizeCloseError(resPc.warning);
 
               if (stageObj) {
@@ -1361,29 +1361,12 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
             console.log(`[WATCHDOG REAL CLOSE ERROR] Failed to close ${trade.symbol}:`, e?.message || e);
           }
 
-          const closeOrderId = res ? normalizeOrderId(res.orderId ?? res.data?.id) : undefined;
-          const actualClosePrice = res
-            ? ((typeof res.closePrice === 'number' && Number.isFinite(res.closePrice) && res.closePrice > 0)
-              ? res.closePrice
-              : extractActualFillPrice(res.data))
-            : undefined;
-          const filledNum = Number(res?.filledContracts ?? res?.data?.filled);
-          const remainingOk = res?.remainingContracts === undefined || Number(res.remainingContracts) === 0;
-          const isConfirmedFull =
-            !closeThrownErr &&
-            Boolean(res) &&
-            res.success === true &&
-            res.executionState === 'CONFIRMED_FULL_CLOSE' &&
-            res.needsReconciliation !== true &&
-            Boolean(closeOrderId) &&
-            typeof actualClosePrice === 'number' &&
-            Number.isFinite(actualClosePrice) &&
-            actualClosePrice > 0 &&
-            Number.isFinite(filledNum) &&
-            filledNum > 0 &&
-            remainingOk;
+          const closeOrderId = res ? normalizeOrderId(res.orderId) : undefined;
+          const fullValidation = closeThrownErr
+            ? { ok: false as const, reason: ORDER_OUTCOME_UNKNOWN }
+            : validateConfirmedFullCloseResult(res);
 
-          if (!isConfirmedFull) {
+          if (!fullValidation.ok) {
             if (!closeThrownErr && res && res.executionState === 'NOT_EXECUTED' && res.needsReconciliation === false) {
               trade.status = 'OPEN';
               trade.closeState = 'NOT_EXECUTED';
@@ -1402,9 +1385,15 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
               if (closeOrderId) trade.closeOrderId = closeOrderId;
               trade.closeReason = failReason;
               trade.closeError = failErr;
-              if (typeof res?.requestedContracts === 'number') trade.requestedContracts = res.requestedContracts;
-              if (Number.isFinite(filledNum) && filledNum > 0) trade.filledContracts = filledNum;
-              if (typeof res?.remainingContracts === 'number') trade.remainingContracts = res.remainingContracts;
+              if (typeof res?.requestedContracts === 'number' && Number.isFinite(res.requestedContracts)) {
+                trade.requestedContracts = res.requestedContracts;
+              }
+              if (typeof res?.filledContracts === 'number' && Number.isFinite(res.filledContracts) && res.filledContracts > 0) {
+                trade.filledContracts = res.filledContracts;
+              }
+              if (typeof res?.remainingContracts === 'number' && Number.isFinite(res.remainingContracts)) {
+                trade.remainingContracts = res.remainingContracts;
+              }
               if (res?.warning) trade.closeWarning = sanitizeCloseError(res.warning);
             }
 
@@ -1416,16 +1405,18 @@ export async function manageActiveTrades(deps: VirtualTradeEngineDependencies): 
           }
 
           realCloseConfirmed = true;
-          finalClosePrice = actualClosePrice!;
+          finalClosePrice = fullValidation.closePrice;
           trade.closePriceSource = 'ACTUAL_FILL';
           trade.closeState = 'CONFIRMED_FULL_CLOSE';
-          trade.closeOrderId = closeOrderId;
+          trade.closeOrderId = fullValidation.orderId;
           trade.closeConfirmedAt = Date.now();
           trade.closeNeedsReconciliation = false;
           trade.needsReconciliation = false;
-          trade.filledContracts = filledNum;
+          trade.filledContracts = fullValidation.filledContracts;
           trade.remainingContracts = 0;
-          if (typeof res.requestedContracts === 'number') trade.requestedContracts = res.requestedContracts;
+          if (typeof res.requestedContracts === 'number' && Number.isFinite(res.requestedContracts)) {
+            trade.requestedContracts = res.requestedContracts;
+          }
           if (res.warning) trade.closeWarning = sanitizeCloseError(res.warning);
           console.log(`[WATCHDOG REAL CLOSE RESULT] Exchange completed successfully. Fill Price: $${finalClosePrice} vs feed: $${currentPrice}`);
         } finally {

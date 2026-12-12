@@ -7,7 +7,11 @@ import { evaluateEvidenceGate } from '../services/evidenceGate.ts';
 import { resolveEvidenceTrades } from '../services/tradeArchive.ts';
 import { getCostModel, getShadowTakerCostModel } from '../services/costModel.ts';
 import { formatPriceStr } from '../utils/pricePrecision.ts';
-import { normalizeOrderId, extractActualFillPrice, ORDER_OUTCOME_UNKNOWN } from '../services/realTradeEngine.ts';
+import {
+  ORDER_OUTCOME_UNKNOWN,
+  normalizeTradePositionSide,
+  validateConfirmedFullCloseResult
+} from '../services/realTradeEngine.ts';
 
 export interface RealTradeRouterContext {
   getGlobalSettings: () => any;
@@ -186,6 +190,16 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
     if (!symbol || typeof symbol !== 'string' || !symbol.trim()) {
       return res.status(400).json({ success: false, error: 'Symbol is required' });
     }
+    const normalizedSide = normalizeTradePositionSide(side);
+    if (!normalizedSide) {
+      return res.status(400).json({
+        success: false,
+        executionState: 'NOT_EXECUTED',
+        needsReconciliation: false,
+        reason: 'INVALID_CLOSE_SIDE',
+        error: 'Valid position side (LONG, SHORT, BUY, or SELL) is required'
+      });
+    }
     const config = ctx.getGlobalSettings()?.exchangeApiConfig;
     if (!config || !config.isEnabled) {
       return res.status(400).json({ success: false, error: 'Exchange API is not configured or disabled' });
@@ -210,7 +224,7 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
     try {
       const result = await ctx.executeRealCloseOnExchange(
         symbol.trim(),
-        side || 'SHORT',
+        normalizedSide,
         {
           closeAttemptId: attemptId,
           ...(typeof correlationId === 'string' && correlationId.trim() ? { correlationId: correlationId.trim() } : {}),
@@ -218,32 +232,16 @@ export function createRealTradeRouter(ctx: RealTradeRouterContext): Router {
         }
       );
 
-      const orderId = result ? normalizeOrderId(result.orderId ?? result.data?.id) : undefined;
-      const closePrice = result
-        ? ((typeof result.closePrice === 'number' && Number.isFinite(result.closePrice) && result.closePrice > 0)
-          ? result.closePrice
-          : extractActualFillPrice(result.data))
-        : undefined;
-      const filledContracts = Number(result?.filledContracts ?? result?.data?.filled);
-      const remainingOk = result?.remainingContracts === undefined || Number(result.remainingContracts) === 0;
-      const isConfirmedFull =
-        Boolean(result) &&
-        result.success === true &&
-        result.executionState === 'CONFIRMED_FULL_CLOSE' &&
-        result.needsReconciliation !== true &&
-        Boolean(orderId) &&
-        typeof closePrice === 'number' && Number.isFinite(closePrice) && closePrice > 0 &&
-        Number.isFinite(filledContracts) && filledContracts > 0 &&
-        remainingOk;
+      const fullValidation = validateConfirmedFullCloseResult(result);
 
-      if (isConfirmedFull) {
+      if (fullValidation.ok) {
         return res.status(200).json({
           ...result,
           success: true,
           executionState: 'CONFIRMED_FULL_CLOSE',
-          orderId,
-          closePrice,
-          filledContracts,
+          orderId: fullValidation.orderId,
+          closePrice: fullValidation.closePrice,
+          filledContracts: fullValidation.filledContracts,
           remainingContracts: 0,
           needsReconciliation: false,
           closeAttemptId: result.closeAttemptId || attemptId
